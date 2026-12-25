@@ -1,3 +1,9 @@
+## v0.2.0 (2026-12-25)
+
+### Feat
+
+- add offline place names from GPS and tidy previews on exit
+
 ## v0.1.0 (2026-12-25)
 
 ### Feat
