@@ -40,6 +40,8 @@ pub struct Media {
     pub has_audio: bool,
     /// EXIF orientation (1 to 8) of a photo.
     pub orientation: u32,
+    /// Where it was taken, as latitude and longitude, if the camera recorded it.
+    pub location: Option<(f64, f64)>,
 }
 
 impl Media {
@@ -93,12 +95,56 @@ fn modified(path: &Path) -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
-fn exif_info(path: &Path) -> (u32, Option<i64>) {
+/// A usable position: within range and not the "no fix yet" point at 0, 0.
+fn position(lat: f64, lon: f64) -> Option<(f64, f64)> {
+    (lat.abs() <= 90.0 && lon.abs() <= 180.0 && (lat, lon) != (0.0, 0.0)).then_some((lat, lon))
+}
+
+/// Reads the ISO 6709 form phones put in video files, such as "+35.68+139.69+040/".
+fn parse_location(text: &str) -> Option<(f64, f64)> {
+    let second = text.get(1..)?.find(['+', '-'])? + 1;
+    let (lat, rest) = text.split_at(second);
+    let end = rest
+        .get(1..)?
+        .find(['+', '-', '/'])
+        .map_or(rest.len(), |i| i + 1);
+    position(lat.parse().ok()?, rest[..end].parse().ok()?)
+}
+
+/// One coordinate of a photo, stored as degrees, minutes, seconds and a side.
+fn coordinate(data: &exif::Exif, value: exif::Tag, side: exif::Tag, negative: u8) -> Option<f64> {
+    let exif::Value::Rational(parts) = &data.get_field(value, exif::In::PRIMARY)?.value else {
+        return None;
+    };
+    let degrees: f64 = parts
+        .iter()
+        .zip([1.0, 60.0, 3600.0])
+        .map(|(part, divisor)| part.to_f64() / divisor)
+        .sum();
+    let exif::Value::Ascii(letters) = &data.get_field(side, exif::In::PRIMARY)?.value else {
+        return None;
+    };
+    let south_or_west = letters.first()?.first() == Some(&negative);
+    Some(if south_or_west { -degrees } else { degrees })
+}
+
+#[derive(Default)]
+struct Exif {
+    orientation: u32,
+    taken: Option<i64>,
+    location: Option<(f64, f64)>,
+}
+
+fn exif_info(path: &Path) -> Exif {
+    let plain = Exif {
+        orientation: 1,
+        ..Exif::default()
+    };
     let Ok(file) = File::open(path) else {
-        return (1, None);
+        return plain;
     };
     let Ok(data) = exif::Reader::new().read_from_container(&mut BufReader::new(file)) else {
-        return (1, None);
+        return plain;
     };
     let orientation = data
         .get_field(exif::Tag::Orientation, exif::In::PRIMARY)
@@ -107,7 +153,20 @@ fn exif_info(path: &Path) -> (u32, Option<i64>) {
     let taken = data
         .get_field(exif::Tag::DateTimeOriginal, exif::In::PRIMARY)
         .and_then(|f| parse_time(&f.display_value().to_string()));
-    (orientation, taken)
+    use exif::Tag;
+    let location = coordinate(&data, Tag::GPSLatitude, Tag::GPSLatitudeRef, b'S')
+        .zip(coordinate(
+            &data,
+            Tag::GPSLongitude,
+            Tag::GPSLongitudeRef,
+            b'W',
+        ))
+        .and_then(|(lat, lon)| position(lat, lon));
+    Exif {
+        orientation,
+        taken,
+        location,
+    }
 }
 
 pub fn probe(tools: &Tools, path: &Path) -> Result<Media> {
@@ -129,8 +188,13 @@ pub fn probe(tools: &Tools, path: &Path) -> Result<Media> {
     let mut duration = 0.0;
     let mut orientation = 1;
     let taken;
+    let location;
     if kind == Kind::Photo {
-        (orientation, taken) = exif_info(path);
+        Exif {
+            orientation,
+            taken,
+            location,
+        } = exif_info(path);
         if orientation >= 5 {
             std::mem::swap(&mut width, &mut height);
         }
@@ -154,6 +218,10 @@ pub fn probe(tools: &Tools, path: &Path) -> Result<Media> {
         taken = json["format"]["tags"]["creation_time"]
             .as_str()
             .and_then(parse_time);
+        let tags = &json["format"]["tags"];
+        location = ["com.apple.quicktime.location.ISO6709", "location"]
+            .iter()
+            .find_map(|key| tags[key].as_str().and_then(parse_location));
     }
 
     let transfer = video["color_transfer"].as_str().unwrap_or("");
@@ -167,6 +235,7 @@ pub fn probe(tools: &Tools, path: &Path) -> Result<Media> {
         hdr: matches!(transfer, "arib-std-b67" | "smpte2084"),
         has_audio: streams.iter().any(|s| s["codec_type"] == "audio"),
         orientation,
+        location,
     })
 }
 
@@ -226,6 +295,20 @@ pub fn find_files(folder: &Path) -> Result<(Vec<PathBuf>, Vec<Skipped>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_position_phones_write() {
+        assert_eq!(
+            parse_location("+35.6895+139.6917+040.000/"),
+            Some((35.6895, 139.6917))
+        );
+        assert_eq!(
+            parse_location("-33.8688+151.2093/"),
+            Some((-33.8688, 151.2093))
+        );
+        assert_eq!(parse_location("+00.0000+000.0000/"), None);
+        assert_eq!(parse_location("nowhere"), None);
+    }
 
     #[test]
     fn parses_both_time_formats() {

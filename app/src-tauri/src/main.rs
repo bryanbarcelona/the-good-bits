@@ -14,7 +14,7 @@ use the_good_bits::library;
 use the_good_bits::media::{Kind, Skipped};
 use the_good_bits::plan::{Item, TRANSITIONS, Timeline};
 use the_good_bits::render::{self, Aspect, Settings};
-use the_good_bits::{VERSION, analyze, stock, themes};
+use the_good_bits::{VERSION, analyze, places, stock, themes};
 
 #[derive(Default)]
 struct Library {
@@ -66,6 +66,7 @@ struct Clip {
     portrait: bool,
     duration: f64,
     taken: i64,
+    place: Option<&'static str>,
     thumb: Option<String>,
 }
 
@@ -247,6 +248,7 @@ fn clip(tools: &Tools, id: usize, item: &Item) -> Clip {
         portrait: media.is_portrait(),
         duration: media.duration,
         taken: media.taken,
+        place: media.location.and_then(places::city),
         thumb: render::thumbnail(tools, media, at, 240, 240)
             .ok()
             .map(|j| data_url(&j)),
@@ -441,6 +443,9 @@ async fn export(
             std::fs::write(output.with_extension("credits.txt"), note)
                 .map_err(|e| format!("the video was saved, but not its credits file: {e}"))?;
         }
+        if let Some(cache) = preview.then(|| app.path().app_cache_dir().ok()).flatten() {
+            trim_parts(&cache);
+        }
         app.asset_protocol_scope()
             .allow_file(&output)
             .map_err(|e| format!("the video was saved, but cannot be shown here: {e}"))?;
@@ -489,21 +494,25 @@ fn older_than(meta: &std::fs::Metadata, days: u64) -> bool {
         .is_some_and(|age| age.as_secs() > days * 86_400)
 }
 
+/// Keeps the newest cached parts that fit the limit and were used this week.
+fn trim_parts(cache: &Path) {
+    let mut parts = files_in(&cache.join("parts"));
+    parts.sort_by_key(|(_, m)| std::cmp::Reverse(m.modified().ok()));
+    let mut size = 0;
+    for (path, meta) in parts {
+        size += meta.len();
+        if size > PARTS_LIMIT || older_than(&meta, 7) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 /// Removes what earlier runs left behind. Nothing here is needed to make a video
 /// again, so a file that cannot be removed is simply left for next time.
 fn tidy(app: &AppHandle) {
     if let Ok(cache) = app.path().app_cache_dir() {
         remove_old_previews(&cache);
-        let mut parts = files_in(&cache.join("parts"));
-        // Newest first: keep what fits under the limit and was used this week.
-        parts.sort_by_key(|(_, m)| std::cmp::Reverse(m.modified().ok()));
-        let mut size = 0;
-        for (path, meta) in parts {
-            size += meta.len();
-            if size > PARTS_LIMIT || older_than(&meta, 7) {
-                let _ = std::fs::remove_file(path);
-            }
-        }
+        trim_parts(&cache);
         for (path, meta) in files_in(&cache.join("analysis")) {
             if older_than(&meta, 90) {
                 let _ = std::fs::remove_file(path);
@@ -675,9 +684,19 @@ fn main() {
             storage,
             clear_storage
         ])
-        .run(tauri::generate_context!());
-    if let Err(e) = result {
-        eprintln!("The Good Bits could not start: {e}");
-        std::process::exit(1);
+        .build(tauri::generate_context!());
+    match result {
+        Ok(app) => app.run(|handle, event| {
+            // The preview is only for this session; cached parts stay for the next.
+            if matches!(event, tauri::RunEvent::Exit)
+                && let Ok(cache) = handle.path().app_cache_dir()
+            {
+                remove_old_previews(&cache);
+            }
+        }),
+        Err(e) => {
+            eprintln!("The Good Bits could not start: {e}");
+            std::process::exit(1);
+        }
     }
 }

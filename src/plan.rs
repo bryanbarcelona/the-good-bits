@@ -84,6 +84,9 @@ pub struct Shot {
     /// Transition into the next shot. `None` follows the theme.
     #[serde(default)]
     pub transition: Option<String>,
+    /// Words shown in a corner during this shot, such as where it was.
+    #[serde(default)]
+    pub caption: Option<String>,
 }
 
 /// The editable montage.
@@ -151,6 +154,13 @@ impl Timeline {
                     .all(|s| s.item < items && s.start.is_finite() && s.start >= 0.0);
             if !ok_sources || !(1..=64).contains(&shot.beats) {
                 bail!("shot {} of the timeline is invalid", n + 1);
+            }
+            if shot
+                .caption
+                .as_ref()
+                .is_some_and(|c| c.chars().count() > 80)
+            {
+                bail!("the caption of shot {} is too long", n + 1);
             }
             if let Some(name) = &shot.transition
                 && !TRANSITIONS.contains(&name.as_str())
@@ -401,6 +411,7 @@ pub fn build(
                 .collect(),
             beats: (c.length / beat.period).round().clamp(1.0, 64.0) as u32,
             transition: None,
+            caption: None,
         })
         .collect();
 
@@ -446,6 +457,7 @@ mod tests {
                 hdr: false,
                 has_audio: false,
                 orientation: 1,
+                location: None,
             },
             Analysis {
                 scores: vec![0.5; (secs * 4.0) as usize],

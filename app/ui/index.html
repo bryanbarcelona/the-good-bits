@@ -52,6 +52,8 @@
       <input type="text" id="title" placeholder="Intro title, e.g. Summer in Japan" maxlength="60">
       <input type="text" id="subtitle" placeholder="Second line, e.g. the dates" maxlength="80">
       <button class="link" id="use-dates" hidden>Use the dates of my clips</button>
+      <label class="switch"><input type="checkbox" id="places"><span></span>Show place names</label>
+      <p class="hint" id="places-hint"></p>
       <div id="text-options">
         <div class="segmented" id="title-place">
           <button data-value="middle" class="on">Middle</button><button data-value="low">Lower</button>
@@ -157,6 +159,8 @@
     <h2>Built with</h2>
     <p><b>FFmpeg</b> (ffmpeg.org), run as a separate program. The build included with the installer is licensed under the GPL version 3; its licence and source details are in the program's <i>ffmpeg</i> folder.<br>
     <b>Tauri</b> (MIT or Apache 2.0), <b>Rust</b> libraries (MIT or Apache 2.0).</p>
+    <h2>Place names</h2>
+    <p>City data from GeoNames (geonames.org), licensed CC BY 4.0. Lookups happen on your computer; your locations are never sent anywhere.</p>
     <h2>Music</h2>
     <p>Stock music is licensed under Creative Commons Attribution 4.0 International, creativecommons.org/licenses/by/4.0. It is trimmed and faded to fit your video.</p>
     <p><b>Scott Buckley</b>, www.scottbuckley.com.au<br><b>Kevin MacLeod</b>, incompetech.com</p>

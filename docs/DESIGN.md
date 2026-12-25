@@ -9,6 +9,7 @@
 | `src/library`   | Import on several threads, cache analysis |
 | `src/music`     | Tempo and phase from spectral flux |
 | `src/stock`     | Stock music catalog, download, attribution |
+| `src/places`    | City names from GPS, offline |
 | `src/plan`      | Automatic edit, the editable timeline, frame plan |
 | `src/render`    | FFmpeg filter graphs, joining the pieces |
 | `src/ffmpeg`    | The only module that starts FFmpeg |
@@ -57,6 +58,11 @@ previews, parts and work folders at start-up.
 
 **No hardware decoding when rendering.** Starting it costs more than it saves on
 the short stretches each shot reads.
+
+**Place names are looked up offline.** A list of cities is compiled in
+(`uv run scripts/update_cities.py` rebuilds it), so no position ever leaves the
+computer. The largest city within 30 km wins, which names a suburb after its
+city.
 
 ## Versioning
 

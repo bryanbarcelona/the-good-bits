@@ -253,6 +253,7 @@ fn an_edited_timeline_renders_to_its_own_length() {
     timeline.shots.reverse();
     timeline.shots[0].beats += 3;
     timeline.shots[0].transition = Some("cut".into());
+    timeline.shots[0].caption = Some("Tokyo: 100% 'fun'".into());
     timeline.shots[1].transition = Some("circleopen".into());
     let go = AtomicBool::new(false);
     render::render_timeline(&tools, &items, &timeline, &settings, &go, &|_, _| {})

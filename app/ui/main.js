@@ -230,6 +230,7 @@ function renderTimeline() {
     if (shot.transition && i + 1 < timeline.shots.length) {
       node.append(el("span", { className: "blend" }, BLENDS[shot.transition] ?? shot.transition));
     }
+    if (shot.caption) node.append(el("span", { className: "place" }, shot.caption));
     node.append(el("div", { className: "grip", title: "Drag to change the length" }));
     node.title = shot.sources.map((s) => state.clips.get(s.item)?.name).join(" + ");
     node.addEventListener("pointerdown", (e) => startDrag(e, i, node));
@@ -284,7 +285,7 @@ function renderClips() {
 function addShot(id) {
   const at = state.selected < 0 ? state.timeline.shots.length : state.selected + 1;
   const beats = Math.max(1, Math.round(2.4 / state.timeline.period));
-  change((shots) => shots.splice(at, 0, { sources: [{ item: id, start: 0 }], beats, transition: null }));
+  change((shots) => shots.splice(at, 0, { sources: [{ item: id, start: 0 }], beats, transition: null, caption: null }));
   state.selected = at;
   render();
 }
@@ -394,6 +395,7 @@ function renderInspector() {
       : "",
     el("div", { className: "field" }, el("span", {}, "Length"), el("button", { className: "icon", onclick: () => length(-1) }, "−"), el("span", {}, `${shot.beats} beats · ${seconds(shot).toFixed(1)} s`), el("button", { className: "icon", onclick: () => length(1) }, "+")),
     el("div", { className: "field" }, el("span", {}, "Then"), transition),
+    el("div", { className: "field" }, el("span", {}, "Caption"), el("input", { type: "text", value: shot.caption ?? "", maxLength: 80, placeholder: "none", onchange: (e) => change((shots) => (shots[index].caption = e.target.value.trim() || null)) })),
     el(
       "div",
       { className: "row" },
@@ -414,7 +416,43 @@ function clipDates() {
   return format.format(first) === format.format(last) ? format.format(first) : format.formatRange(first, last);
 }
 
+/** Clips that go into the video, in the order they were taken. */
+const chosenClips = () => [...state.clips.values()].filter((c) => !state.excluded.has(c.id)).sort((a, b) => a.taken - b.taken || a.id - b.id);
+
+/** The cities visited, in order, without repeats. */
+function tripPlaces() {
+  return [...new Set(chosenClips().map((c) => c.place).filter(Boolean))];
+}
+
+/** What the second title line says unless the person writes their own. */
+function suggestedSubtitle() {
+  const places = $("places").checked ? tripPlaces() : [];
+  const where = places.length > 4 ? `${places.slice(0, 4).join(" · ")} …` : places.join(" · ");
+  return [where, clipDates()].filter(Boolean).join(" — ");
+}
+
+/** Labels the first shot of each new place, or removes those labels. */
+function labelPlaces(shots) {
+  let last = null;
+  for (const shot of shots) {
+    const place = state.clips.get(shot.sources[0].item)?.place;
+    shot.caption = $("places").checked && place && place !== last ? place : null;
+    last = place ?? last;
+  }
+}
+
+function renderPlaces() {
+  const located = chosenClips().filter((c) => c.place).length;
+  $("places").disabled = !located;
+  $("places-hint").textContent = !state.clips.size
+    ? "Uses the GPS position your camera saved."
+    : located
+      ? `${located} of ${chosenClips().length} clips have a location.`
+      : "None of your clips carry a location.";
+}
+
 function renderChrome() {
+  renderPlaces();
   const hasClips = state.clips.size > 0;
   const hasShots = Boolean(state.timeline?.shots.length);
   const playing = !$("player").hidden;
@@ -433,9 +471,9 @@ function renderChrome() {
   $("refit-box").hidden = !(
     tempo && state.timeline && (Math.abs(tempo.period - state.timeline.period) > 0.001 || Math.abs(tempo.offset - state.timeline.offset) > 0.02)
   );
-  const dates = clipDates();
-  if (!state.datesTouched) $("subtitle").value = dates;
-  $("use-dates").hidden = !dates || $("subtitle").value === dates;
+  const dates = suggestedSubtitle();
+  if (!state.datesTouched) $("subtitle").value = dates.slice(0, 80);
+  $("use-dates").hidden = !dates || $("subtitle").value === dates.slice(0, 80);
   $("text-options").hidden = !$("title").value && !$("subtitle").value;
 }
 
@@ -487,6 +525,7 @@ function makeEdit() {
     if (state.timeline) state.undo.push(JSON.stringify(state.timeline));
     state.redo = [];
     state.timeline = edit.timeline;
+    labelPlaces(state.timeline.shots);
     state.unused = edit.unused;
     state.musicSeconds = edit.music_seconds;
     state.newTempo = null;
@@ -801,6 +840,10 @@ async function start() {
   $("subtitle").oninput = () => {
     state.datesTouched = true;
     renderChrome();
+  };
+  $("places").onchange = () => {
+    if (state.timeline) change(labelPlaces);
+    else renderChrome();
   };
   $("use-dates").onclick = () => {
     state.datesTouched = false;

@@ -179,3 +179,4 @@ main.side-closed .side { padding: 8px 6px; overflow: hidden; }
 main.side-closed .side > :not(.fold-side) { display: none; }
 input[type="text"] + input[type="text"] { margin-top: 6px; }
 button.link { border: 0; background: none; padding: 4px 0; color: var(--c); font-size: 12px; }
+.shot .place { position: absolute; left: 4px; bottom: 4px; max-width: 75%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; padding: 0 6px; border-radius: 7px; background: rgba(39, 211, 195, 0.85); color: #06231f; font-size: 10px; pointer-events: none; }

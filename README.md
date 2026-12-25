@@ -16,6 +16,8 @@ then lets you fine-tune it on a timeline. It runs entirely on your computer.
 - Portrait clips side by side, slow zoom on photos, shot lengths that follow the
   footage, an intro title with the trip's dates, and optional original sound.
 - Eleven styles, each with its own colour look and transitions.
+- Optional place names from your clips' GPS positions, looked up offline
+  ([GeoNames](https://www.geonames.org), CC BY 4.0).
 - 16:9, 9:16 or 1:1, up to 4K, HDR footage converted to SDR.
 - Uses the NVIDIA hardware encoder when present.
 

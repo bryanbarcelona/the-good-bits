@@ -293,6 +293,7 @@ impl Job<'_> {
     /// Everything that determines what segment `i` looks like.
     fn segment_key(&self, i: usize) -> String {
         let mut parts = vec![format!("{:?}", self.segment_command(i))];
+        parts.extend(self.plan.shots[i].caption.clone());
         for source in &self.plan.shots[i].sources {
             let changed = std::fs::metadata(&self.items[source.item].media.path)
                 .map(|m| (m.len(), m.modified().ok()));
@@ -429,6 +430,22 @@ impl Job<'_> {
                 ",drawtext=fontfile=credit.ttf:textfile=credit.txt:expansion=none:\
                  fontsize={size}:fontcolor=white:box=1:boxcolor=black@0.5:boxborderw=6:\
                  x=(w-text_w)/2:y=h-text_h-h/20"
+            ));
+        }
+        if shot.caption.as_ref().is_some_and(|c| !c.trim().is_empty()) {
+            let size = (w.min(h) / 18).max(12);
+            // Out of the way of the title on the opening shot.
+            let y = if i == 0 && self.title_font {
+                "h/8"
+            } else {
+                "h-text_h-h/7"
+            };
+            let end = (seconds - 0.2).max(0.5);
+            finish.push_str(&format!(
+                ",drawtext=fontfile=caption.ttf:textfile=caption{i}.txt:expansion=none:\
+                 fontsize={size}:fontcolor=white:shadowcolor=black@0.7:shadowx=2:shadowy=2:\
+                 x=w/20:y={y}:\
+                 alpha='if(lt(t,0.4),t/0.4,if(lt(t,{end:.2}),1,max(0,({seconds:.2}-t)/0.2)))'"
             ));
         }
         let fade = FPS / 2;
@@ -776,6 +793,15 @@ pub fn render_timeline(
         std::fs::copy(font, work.0.join("credit.ttf"))?;
         std::fs::write(work.0.join("credit.txt"), wrap(credit, 58))?;
         credit_font = true;
+    }
+    for (i, shot) in plan.shots.iter().enumerate() {
+        let Some(caption) = shot.caption.as_ref().filter(|c| !c.trim().is_empty()) else {
+            continue;
+        };
+        let font = font_file(false)
+            .context("no suitable font found for captions; clear them to continue")?;
+        std::fs::copy(font, work.0.join("caption.ttf"))?;
+        std::fs::write(work.0.join(format!("caption{i}.txt")), caption.trim())?;
     }
     if let Some(cache) = &settings.cache {
         std::fs::create_dir_all(cache)?;
