@@ -161,6 +161,34 @@ pub fn best_windows(scores: &[f32], duration: f64, length: f64, count: usize) ->
         .collect()
 }
 
+/// The best moment of at least `base` seconds, widened while the footage around
+/// it stays nearly as good, up to `most` seconds. Returns start, length and score.
+pub fn good_stretch(scores: &[f32], duration: f64, base: f64, most: f64) -> (f64, f64, f32) {
+    let (start, score) = best_windows(scores, duration, base, 1)
+        .first()
+        .copied()
+        .unwrap_or((0.0, 0.0));
+    let floor = score * 0.85;
+    let mut from = (start * RATE).round() as usize;
+    let mut to = (from + (base * RATE).round() as usize).min(scores.len());
+    let most = (most * RATE).round() as usize;
+    // Judged a second at a time, so one odd sample does not end a good run.
+    let good = |a: usize, b: usize| mean(scores[a..b].iter().copied()) >= floor;
+    let step = RATE as usize;
+    while to - from + step <= most {
+        if to + step <= scores.len() && good(to, to + step) {
+            to += step;
+        } else if from >= step && good(from - step, from) {
+            from -= step;
+        } else {
+            break;
+        }
+    }
+    let start = from as f64 / RATE;
+    let length = ((to - from) as f64 / RATE).min(duration - start);
+    (start, length.max(0.0), score)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -171,6 +199,21 @@ mod tests {
         scores[20..28].fill(0.9);
         let best = best_windows(&scores, 10.0, 2.0, 1);
         assert_eq!(best[0].0, 5.0);
+    }
+
+    #[test]
+    fn a_long_good_run_is_kept_longer_than_a_short_one() {
+        let mut long = vec![0.1; 80];
+        long[20..52].fill(0.9);
+        let (start, length, _) = good_stretch(&long, 20.0, 2.0, 7.0);
+        assert!(
+            start >= 5.0 && start + length <= 13.0 && length >= 6.0,
+            "{start} {length}"
+        );
+
+        let mut short = vec![0.1; 80];
+        short[20..28].fill(0.9);
+        assert_eq!(good_stretch(&short, 20.0, 2.0, 7.0).1, 2.0);
     }
 
     #[test]

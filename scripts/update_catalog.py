@@ -100,6 +100,39 @@ def scott_buckley() -> list[dict]:
     return tracks
 
 
+# Kevin MacLeod labels each track with a "feel"; these are those labels.
+FEELS = {
+    "Happy": {"Bright", "Bouncy", "Humorous"},
+    "Calm": {"Relaxed", "Calming"},
+    "Uplifting": {"Uplifting"},
+    "Energetic": {"Driving", "Action", "Aggressive", "Intense"},
+    "Cinematic": {"Epic"},
+    "Groovy": {"Grooving"},
+    "Dark": {"Dark", "Eerie", "Unnerving", "Somber", "Suspenseful"},
+}
+ACOUSTIC = re.compile(
+    r"(?<!electric )guitar|ukulele|mandolin|banjo|fiddle|accordion", re.IGNORECASE
+)
+TRAVEL = re.compile(
+    r"\b(travel|journey|road ?trip|voyage|holiday|vacation|island|beach)", re.IGNORECASE
+)
+
+
+def labelled_moods(piece: dict) -> list[str]:
+    """Moods from the composer's own labels and instrument list."""
+    feels = {f.strip() for f in str(piece.get("feel", "")).split(",")}
+    found = [mood for mood, labels in FEELS.items() if feels & labels]
+    instruments = str(piece.get("instruments", ""))
+    words = f"{piece.get('title', '')} {piece.get('description', '')}"
+    if "Dark" not in found and TRAVEL.search(words):
+        found.insert(0, "Travel")
+    if ACOUSTIC.search(instruments):
+        found.append("Acoustic")
+    if re.search(r"synth", instruments, re.IGNORECASE):
+        found.append("Electronic")
+    return found
+
+
 def clock(value: str) -> int:
     seconds = 0
     for part in value.split(":"):
@@ -117,9 +150,7 @@ def kevin_macleod() -> list[dict]:
         # Stings and very long beds are no use under a montage.
         if not 60 <= seconds <= 420:
             continue
-        fields = ("title", "feel", "genre", "instruments", "description")
-        description = " ".join(str(piece.get(f, "")) for f in fields)
-        found = moods(description)[:4]
+        found = labelled_moods(piece)[:4]
         if not found:
             continue
         tracks.append(
@@ -150,7 +181,7 @@ def main() -> None:
         newline="\n",
     )
     by_artist = {a: sum(t["artist"] == a for t in unique) for a in {t["artist"] for t in unique}}
-    by_mood = {m: sum(m in t["moods"] for t in unique) for m in MOODS}
+    by_mood = {m: sum(m in t["moods"] for t in unique) for m in [*MOODS, "Groovy"]}
     print(len(unique), "tracks", by_artist, by_mood)
 
 

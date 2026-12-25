@@ -16,7 +16,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 pub const FPS: u32 = 30;
-const WORKERS: usize = 3;
+const WORKERS: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Aspect {
@@ -30,6 +30,14 @@ pub struct Settings {
     pub theme: &'static Theme,
     pub music: Option<PathBuf>,
     pub title: String,
+    /// Smaller second line under the title, typically the date.
+    pub subtitle: String,
+    /// Put the title near the bottom instead of in the middle.
+    pub title_low: bool,
+    /// Title size relative to normal.
+    pub title_scale: f32,
+    /// Folder that keeps rendered parts, so an unchanged shot is not rendered twice.
+    pub cache: Option<PathBuf>,
     pub target_secs: Option<f64>,
     pub aspect: Aspect,
     /// Length of the shorter side in pixels, e.g. 1080.
@@ -232,10 +240,80 @@ struct Job<'a> {
     dir: &'a Path,
     title_font: bool,
     credit_font: bool,
+    /// Cache key of each shot's segment.
+    keys: Vec<String>,
+}
+
+/// A name for a cached part, from everything that goes into it.
+fn key_of(parts: &[&str]) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (crate::VERSION, parts).hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
 }
 
 impl Job<'_> {
+    /// Takes `name` from the cache, or makes it with `make` and keeps a copy.
+    fn cached(&self, key: &str, name: &str, make: impl FnOnce() -> Result<()>) -> Result<()> {
+        let Some(cache) = &self.settings.cache else {
+            return make();
+        };
+        let stored = cache.join(format!("{key}.mp4"));
+        if stored.is_file() && std::fs::copy(&stored, self.dir.join(name)).is_ok() {
+            return Ok(());
+        }
+        make()?;
+        // Copied under a passing name first, so a half-written file is never reused.
+        let passing = cache.join(format!("{key}.{}.tmp", std::process::id()));
+        if std::fs::copy(self.dir.join(name), &passing).is_ok()
+            && std::fs::rename(&passing, &stored).is_err()
+        {
+            let _ = std::fs::remove_file(&passing);
+        }
+        Ok(())
+    }
+
     fn segment(&self, i: usize) -> Result<()> {
+        let name = format!("seg{i}.mp4");
+        self.cached(&self.keys[i], &name, || {
+            let shot = &self.plan.shots[i];
+            self.tools
+                .run(self.segment_command(i), Some(self.dir))
+                .with_context(|| {
+                    let names: Vec<String> = shot
+                        .sources
+                        .iter()
+                        .map(|s| self.items[s.item].media.name())
+                        .collect();
+                    format!("could not render {}", names.join(" + "))
+                })
+        })
+    }
+
+    /// Everything that determines what segment `i` looks like.
+    fn segment_key(&self, i: usize) -> String {
+        let mut parts = vec![format!("{:?}", self.segment_command(i))];
+        for source in &self.plan.shots[i].sources {
+            let changed = std::fs::metadata(&self.items[source.item].media.path)
+                .map(|m| (m.len(), m.modified().ok()));
+            parts.push(format!("{changed:?}"));
+        }
+        for (used, file) in [
+            (i == 0 && self.title_font, "title.txt"),
+            (i == 0 && self.title_font, "subtitle.txt"),
+            (
+                i + 1 == self.plan.shots.len() && self.credit_font,
+                "credit.txt",
+            ),
+        ] {
+            if used {
+                parts.push(std::fs::read_to_string(self.dir.join(file)).unwrap_or_default());
+            }
+        }
+        key_of(&parts.iter().map(String::as_str).collect::<Vec<_>>())
+    }
+
+    fn segment_command(&self, i: usize) -> Vec<OsString> {
         let shot: &Shot = &self.plan.shots[i];
         let theme = self.settings.theme;
         let frames = self.plan.segment_frames(i);
@@ -309,17 +387,41 @@ impl Job<'_> {
             ));
         }
         if i == 0 && self.title_font {
-            // Relative file names, so nothing in the title or a path needs escaping.
-            let chars = self.settings.title.chars().count().max(1) as u32;
-            let size = (w.min(h) / 9).min(w * 3 / 2 / chars);
+            // Relative file names, so nothing in the text or a path needs escaping.
+            let scale = f64::from(self.settings.title_scale.clamp(0.5, 1.6));
+            let size_for = |text: &str, most: u32| {
+                let chars = text.trim().chars().count().max(1) as u32;
+                let size = f64::from(most) * scale;
+                (size as u32).min(w * 3 / 2 / chars).max(8)
+            };
+            let size = size_for(&self.settings.title, w.min(h) / 9);
+            let small = size_for(&self.settings.subtitle, w.min(h) / 20);
             let end = (seconds - 0.2).max(0.5);
-            finish.push_str(&format!(
-                ",drawtext=fontfile=font.ttf:textfile=title.txt:expansion=none:\
-                 fontsize={size}:fontcolor={}:shadowcolor=black@0.6:shadowx=3:shadowy=3:\
-                 x=(w-text_w)/2:y=(h-text_h)/2:\
-                 alpha='if(lt(t,0.4),t/0.4,if(lt(t,{end:.2}),1,max(0,({seconds:.2}-t)/0.2)))'",
-                theme.title_color
-            ));
+            let top = if self.settings.title_low {
+                h * 7 / 10
+            } else {
+                (h / 2).saturating_sub((size + small) * 2 / 3)
+            };
+            for (text, file, size, y) in [
+                (&self.settings.title, "title.txt", size, top),
+                (
+                    &self.settings.subtitle,
+                    "subtitle.txt",
+                    small,
+                    top + size * 5 / 4,
+                ),
+            ] {
+                if text.trim().is_empty() {
+                    continue;
+                }
+                finish.push_str(&format!(
+                    ",drawtext=fontfile=font.ttf:textfile={file}:expansion=none:\
+                     fontsize={size}:fontcolor={}:shadowcolor=black@0.6:shadowx=3:shadowy=3:\
+                     x=(w-text_w)/2:y={y}:\
+                     alpha='if(lt(t,0.4),t/0.4,if(lt(t,{end:.2}),1,max(0,({seconds:.2}-t)/0.2)))'",
+                    theme.title_color
+                ));
+            }
         }
         if i + 1 == self.plan.shots.len() && self.credit_font {
             let size = (w.min(h) / 36).max(10);
@@ -353,14 +455,7 @@ impl Job<'_> {
         args.push(frames.to_string().into());
         args.extend(self.tools.video_codec(16));
         args.push(format!("seg{i}.mp4").into());
-        self.tools.run(args, Some(self.dir)).with_context(|| {
-            let names: Vec<String> = shot
-                .sources
-                .iter()
-                .map(|s| self.items[s.item].media.name())
-                .collect();
-            format!("could not render {}", names.join(" + "))
-        })
+        args
     }
 
     fn encode_part(&self, inputs: &[usize], graph: &str, frames: u32, name: &str) -> Result<()> {
@@ -387,7 +482,11 @@ impl Job<'_> {
         let graph = format!(
             "[0:v]trim=start_frame={start}:end_frame={end},setpts=PTS-STARTPTS,fps={FPS}[out]"
         );
-        self.encode_part(&[i], &graph, end - start, &format!("body{i}.mp4"))
+        let name = format!("body{i}.mp4");
+        let key = key_of(&[&self.keys[i], &graph]);
+        self.cached(&key, &name, || {
+            self.encode_part(&[i], &graph, end - start, &name)
+        })
     }
 
     /// The blend from shot `i` into the next. Hard cuts have none.
@@ -405,7 +504,11 @@ impl Job<'_> {
             join.name,
             f64::from(t) / f64::from(FPS),
         );
-        self.encode_part(&[i, i + 1], &graph, t, &format!("join{i}.mp4"))
+        let name = format!("join{i}.mp4");
+        let key = key_of(&[&self.keys[i], &self.keys[i + 1], &graph]);
+        self.cached(&key, &name, || {
+            self.encode_part(&[i, i + 1], &graph, t, &name)
+        })
     }
 }
 
@@ -586,13 +689,21 @@ pub fn auto_edit(
     settings: &Settings,
     beat: &Beat,
 ) -> Result<(Timeline, Vec<plan::LeftOut>)> {
-    plan::build(
+    let (mut timeline, left_out) = plan::build(
         items,
         settings.theme,
         beat,
         settings.target_secs,
         settings.aspect == Aspect::Tall,
-    )
+    )?;
+    // An opening title needs long enough on screen to be read.
+    if !(settings.title.trim().is_empty() && settings.subtitle.trim().is_empty())
+        && let Some(first) = timeline.shots.first_mut()
+    {
+        let readable = (3.0 / beat.period).ceil() as u32;
+        first.beats = first.beats.max(readable.min(64));
+    }
+    Ok((timeline, left_out))
 }
 
 /// Makes the automatic edit and renders it.
@@ -644,7 +755,7 @@ pub fn render_timeline(
     let plan = timeline.plan(settings.theme, FPS);
     let work = WorkDir::new()?;
     let mut title_font = false;
-    if !settings.title.trim().is_empty() {
+    if !(settings.title.trim().is_empty() && settings.subtitle.trim().is_empty()) {
         let font = font_file(settings.theme.serif_title)
             .context("no suitable font found for the title; clear the title to continue")?;
         std::fs::copy(font, work.0.join("font.ttf"))?;
@@ -654,6 +765,7 @@ pub fn render_timeline(
             settings.title.clone()
         };
         std::fs::write(work.0.join("title.txt"), text.trim())?;
+        std::fs::write(work.0.join("subtitle.txt"), settings.subtitle.trim())?;
         title_font = true;
     }
     let mut credit_font = false;
@@ -665,7 +777,10 @@ pub fn render_timeline(
         std::fs::write(work.0.join("credit.txt"), wrap(credit, 58))?;
         credit_font = true;
     }
-    let ctx = Job {
+    if let Some(cache) = &settings.cache {
+        std::fs::create_dir_all(cache)?;
+    }
+    let mut ctx = Job {
         tools,
         items: &items,
         settings: &settings,
@@ -673,7 +788,10 @@ pub fn render_timeline(
         dir: &work.0,
         title_font,
         credit_font,
+        keys: Vec::new(),
     };
+    ctx.keys = (0..plan.shots.len()).map(|i| ctx.segment_key(i)).collect();
+    let ctx = ctx;
 
     let shots = plan.shots.len();
     let joins = shots - 1;

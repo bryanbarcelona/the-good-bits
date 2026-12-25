@@ -1,6 +1,6 @@
 //! Deciding which moments go in, in what order, and for how long.
 
-use crate::analyze::{Analysis, best_windows};
+use crate::analyze::{Analysis, best_windows, good_stretch};
 use crate::media::{Kind, Media};
 use crate::music::Beat;
 use crate::themes::Theme;
@@ -37,17 +37,33 @@ pub const TRANSITIONS: &[&str] = &[
     "fade",
     "fadeblack",
     "fadewhite",
+    "fadegrays",
     "dissolve",
     "slideleft",
     "slideright",
     "slideup",
+    "slidedown",
     "smoothleft",
     "smoothright",
     "smoothup",
     "wipeleft",
+    "wipetl",
+    "coverleft",
+    "coverup",
+    "revealleft",
     "circleopen",
+    "circleclose",
+    "horzopen",
+    "vertopen",
+    "diagtl",
+    "hlslice",
+    "vuslice",
+    "hlwind",
+    "squeezeh",
     "radial",
     "zoomin",
+    "hblur",
+    "distance",
     "pixelize",
 ];
 
@@ -186,6 +202,8 @@ pub struct LeftOut {
 
 struct Candidate {
     items: Vec<usize>,
+    /// Seconds on screen, before rounding to beats.
+    length: f64,
     /// Which of the best windows of its clips to use (0 is the best).
     take: usize,
     favorite: bool,
@@ -235,6 +253,31 @@ fn window_score(item: &Item, take: usize, length: f64) -> Option<(f64, f32)> {
         .copied()
 }
 
+/// How long a moment deserves: more for a long run of good footage, less for
+/// dull or very short clips.
+fn natural_length(item: &Item, base: f64, typical: f32) -> f64 {
+    if item.media.kind == Kind::Photo {
+        return base;
+    }
+    let usable = item.media.duration;
+    if usable < base {
+        return usable;
+    }
+    let (_, stretch, score) = good_stretch(&item.analysis.scores, usable, base, base * 3.0);
+    if score < typical * 0.7 {
+        base * 0.6
+    } else {
+        stretch.max(base)
+    }
+}
+
+/// Clips shorter than this are almost always an accidental press of the button.
+const TOO_SHORT: f64 = 1.0;
+
+fn accidental(item: &Item) -> bool {
+    item.media.kind == Kind::Video && item.media.duration < TOO_SHORT && !item.favorite
+}
+
 pub fn build(
     items: &[Item],
     theme: &Theme,
@@ -242,7 +285,11 @@ pub fn build(
     target_secs: Option<f64>,
     portrait_output: bool,
 ) -> Result<(Timeline, Vec<LeftOut>)> {
-    let groups = group(items, portrait_output);
+    let mut usable = items.to_vec();
+    for item in &mut usable {
+        item.include &= !accidental(item);
+    }
+    let groups = group(&usable, portrait_output);
     if groups.is_empty() {
         bail!("nothing to use: add clips or photos and keep at least one selected");
     }
@@ -255,22 +302,49 @@ pub fn build(
         bail!("the music or the requested length is shorter than a single shot");
     }
 
-    let length_of = |favorite: bool| if favorite { base * 2.0 } else { base };
+    // The middle score of all clips, to tell which ones are dull for this trip.
+    let mut scores: Vec<f32> = usable
+        .iter()
+        .filter(|i| i.include && i.media.kind == Kind::Video)
+        .map(|i| good_stretch(&i.analysis.scores, i.media.duration, base, base).2)
+        .collect();
+    scores.sort_by(f32::total_cmp);
+    let typical = scores.get(scores.len() / 2).copied().unwrap_or(0.0);
+
+    let whole_beats = |secs: f64| (secs / beat.period).round().max(1.0) * beat.period;
     let make = |items_of: &Vec<usize>, take: usize| -> Option<Candidate> {
-        let favorite = items_of.iter().any(|&i| items[i].favorite);
+        let favorite = items_of.iter().any(|&i| usable[i].favorite);
+        // Side by side, the shot lasts as long as its most deserving clip.
+        let mut length = items_of
+            .iter()
+            .map(|&i| natural_length(&usable[i], base, typical))
+            .fold(0.0, f64::max);
+        if favorite {
+            length = length.max(base * 2.0);
+        }
+        let length = whole_beats(length);
         let mut score = 0.0;
         for &i in items_of {
-            score += window_score(&items[i], take, length_of(favorite))?.1;
+            score += window_score(&usable[i], take, length)?.1;
         }
         Some(Candidate {
             items: items_of.clone(),
+            length,
             take,
             favorite,
             score: score / items_of.len() as f32,
         })
     };
     let mut chosen: Vec<Candidate> = groups.iter().filter_map(|g| make(g, 0)).collect();
-    let total = |c: &[Candidate]| c.iter().map(|c| length_of(c.favorite)).sum::<f64>();
+    let total = |c: &[Candidate]| c.iter().map(|c| c.length).sum::<f64>();
+    let standard = |favorite: bool| whole_beats(if favorite { base * 2.0 } else { base });
+
+    // Too long: first cut the long shots back to the style's pace.
+    if total(&chosen) > wanted {
+        for c in &mut chosen {
+            c.length = c.length.min(standard(c.favorite));
+        }
+    }
 
     // A requested length longer than one moment per clip: take further moments
     // from clips long enough to have them.
@@ -278,12 +352,16 @@ pub fn build(
         let mut take = 1;
         while total(&chosen) + base <= wanted && take < 8 {
             let mut extra: Vec<Candidate> = groups.iter().filter_map(|g| make(g, take)).collect();
+            // Filling up goes at the style's pace, so the total lands close.
+            for c in &mut extra {
+                c.length = c.length.min(standard(c.favorite));
+            }
             if extra.is_empty() {
                 break;
             }
             extra.sort_by(|a, b| b.score.total_cmp(&a.score));
             for c in extra {
-                if total(&chosen) + length_of(c.favorite) > wanted {
+                if total(&chosen) + c.length > wanted {
                     break;
                 }
                 chosen.push(c);
@@ -312,20 +390,17 @@ pub fn build(
 
     let shots: Vec<Shot> = chosen
         .iter()
-        .map(|c| {
-            let length = length_of(c.favorite);
-            Shot {
-                sources: c
-                    .items
-                    .iter()
-                    .map(|&i| Source {
-                        item: i,
-                        start: window_score(&items[i], c.take, length).map_or(0.0, |w| w.0),
-                    })
-                    .collect(),
-                beats: (length / beat.period).round().max(1.0) as u32,
-                transition: None,
-            }
+        .map(|c| Shot {
+            sources: c
+                .items
+                .iter()
+                .map(|&i| Source {
+                    item: i,
+                    start: window_score(&usable[i], c.take, c.length).map_or(0.0, |w| w.0),
+                })
+                .collect(),
+            beats: (c.length / beat.period).round().clamp(1.0, 64.0) as u32,
+            transition: None,
         })
         .collect();
 
@@ -336,6 +411,8 @@ pub fn build(
             item,
             reason: if !items[item].include {
                 "You excluded it"
+            } else if accidental(&items[item]) {
+                "Shorter than a second"
             } else if too_short {
                 "The music is too short to fit every clip"
             } else {
@@ -419,6 +496,15 @@ mod tests {
         let (timeline, left_out) = build(&items, &THEMES[0], &Beat::silent(), None, false).unwrap();
         assert_eq!(timeline.shots.len(), 107);
         assert!(left_out.is_empty());
+    }
+
+    #[test]
+    fn shot_lengths_follow_the_footage() {
+        let items = [item(false, 30.0), item(false, 1.5), item(false, 0.5)];
+        let (timeline, left_out) = build(&items, &THEMES[0], &Beat::silent(), None, false).unwrap();
+        assert_eq!(timeline.shots.len(), 2);
+        assert!(timeline.shots[0].beats > timeline.shots[1].beats);
+        assert_eq!(left_out[0].reason, "Shorter than a second");
     }
 
     #[test]

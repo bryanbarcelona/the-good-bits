@@ -13,8 +13,9 @@ then lets you fine-tune it on a timeline. It runs entirely on your computer.
 - Timeline: reorder, lengthen, swap clips, choose the moment, set transitions,
   split screens, undo and redo.
 - Lists every file it could not use, and why.
-- Portrait clips side by side, slow zoom on photos, title card, optional original
-  clip sound.
+- Portrait clips side by side, slow zoom on photos, shot lengths that follow the
+  footage, an intro title with the trip's dates, and optional original sound.
+- Eleven styles, each with its own colour look and transitions.
 - 16:9, 9:16 or 1:1, up to 4K, HDR footage converted to SDR.
 - Uses the NVIDIA hardware encoder when present.
 

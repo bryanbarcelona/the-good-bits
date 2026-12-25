@@ -53,6 +53,9 @@ struct Make {
     /// Music attribution to print on the last shot and store in the file.
     #[arg(long, default_value = "")]
     credit: String,
+    /// Smaller line under the title, such as the date.
+    #[arg(long, default_value = "")]
+    subtitle: String,
     #[arg(short, long, default_value = "goodbits-montage.mp4")]
     output: PathBuf,
     /// Folder containing ffmpeg and ffprobe.
@@ -94,6 +97,10 @@ fn make(args: Make) -> Result<()> {
         size: args.size,
         clip_volume: args.clip_volume.clamp(0.0, 1.0),
         output: args.output,
+        subtitle: args.subtitle,
+        title_low: false,
+        title_scale: 1.0,
+        cache: None,
         show_credit: !args.credit.is_empty(),
         credit: args.credit,
     };

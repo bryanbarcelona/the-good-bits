@@ -88,6 +88,9 @@ struct Request {
     theme: String,
     music: Option<PathBuf>,
     title: String,
+    subtitle: String,
+    title_low: bool,
+    title_scale: f32,
     length: Option<f64>,
     aspect: String,
     size: u32,
@@ -101,7 +104,11 @@ impl Request {
         Ok(Settings {
             theme: themes::by_name(&self.theme).ok_or("unknown style")?,
             music: self.music.clone(),
-            title: self.title.clone(),
+            title: self.title.chars().take(80).collect(),
+            subtitle: self.subtitle.chars().take(120).collect(),
+            title_low: self.title_low,
+            title_scale: self.title_scale,
+            cache: None,
             target_secs: self.length,
             aspect: match self.aspect.as_str() {
                 "tall" => Aspect::Tall,
@@ -415,6 +422,8 @@ async fn export(
         let mut settings = request.settings(output.clone())?;
         if preview {
             settings.size = 360;
+            // Kept, so changing music or one shot does not redo the whole preview.
+            settings.cache = app.path().app_cache_dir().ok().map(|d| d.join("parts"));
         }
         let items = shared.library().items.clone();
         let summary = render::render_timeline(
@@ -458,6 +467,106 @@ fn remove_old_previews(dir: &Path) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
+}
+
+/// Most space the cached preview parts may take.
+const PARTS_LIMIT: u64 = 1024 * 1024 * 1024;
+
+fn files_in(dir: &Path) -> Vec<(PathBuf, std::fs::Metadata)> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| Some((e.path(), e.metadata().ok()?)))
+        .filter(|(_, m)| m.is_file())
+        .collect()
+}
+
+fn older_than(meta: &std::fs::Metadata, days: u64) -> bool {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age.as_secs() > days * 86_400)
+}
+
+/// Removes what earlier runs left behind. Nothing here is needed to make a video
+/// again, so a file that cannot be removed is simply left for next time.
+fn tidy(app: &AppHandle) {
+    if let Ok(cache) = app.path().app_cache_dir() {
+        remove_old_previews(&cache);
+        let mut parts = files_in(&cache.join("parts"));
+        // Newest first: keep what fits under the limit and was used this week.
+        parts.sort_by_key(|(_, m)| std::cmp::Reverse(m.modified().ok()));
+        let mut size = 0;
+        for (path, meta) in parts {
+            size += meta.len();
+            if size > PARTS_LIMIT || older_than(&meta, 7) {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+        for (path, meta) in files_in(&cache.join("analysis")) {
+            if older_than(&meta, 90) {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+    // Work folders of a run that was closed or crashed while rendering. A day's
+    // grace leaves alone one that another window is still using.
+    for entry in std::fs::read_dir(std::env::temp_dir())
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let ours = name.strip_prefix("goodbits-").is_some_and(|rest| {
+            rest.split('-').count() == 2 && rest.chars().all(|c| c.is_ascii_digit() || c == '-')
+        });
+        if ours
+            && entry
+                .metadata()
+                .is_ok_and(|m| m.is_dir() && older_than(&m, 1))
+        {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Storage {
+    temporary: u64,
+    music: u64,
+}
+
+fn size_of(dir: &Path) -> u64 {
+    files_in(dir).iter().map(|(_, m)| m.len()).sum()
+}
+
+#[tauri::command]
+fn storage(app: AppHandle) -> Result<Storage, String> {
+    let cache = app.path().app_cache_dir().map_err(|e| e.to_string())?;
+    Ok(Storage {
+        temporary: size_of(&cache)
+            + size_of(&cache.join("parts"))
+            + size_of(&cache.join("analysis")),
+        music: size_of(&music_dir(&app)?),
+    })
+}
+
+/// Deletes previews and analysis, and downloaded music if asked.
+#[tauri::command]
+fn clear_storage(app: AppHandle, music: bool) -> Result<(), String> {
+    let cache = app.path().app_cache_dir().map_err(|e| e.to_string())?;
+    remove_old_previews(&cache);
+    let mut files = files_in(&cache.join("parts"));
+    files.extend(files_in(&cache.join("analysis")));
+    if music {
+        files.extend(files_in(&music_dir(&app)?));
+    }
+    for (path, _) in files {
+        // A file in use stays; the size shown afterwards says so.
+        let _ = std::fs::remove_file(path);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -543,6 +652,11 @@ fn reveal(path: PathBuf) -> Result<(), String> {
 fn main() {
     let result = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let handle = app.handle().clone();
+            std::thread::spawn(move || tidy(&handle));
+            Ok(())
+        })
         .manage(Shared::default())
         .invoke_handler(tauri::generate_handler![
             app_info,
@@ -557,7 +671,9 @@ fn main() {
             reveal,
             stock_music,
             fetch_track,
-            allow_music
+            allow_music,
+            storage,
+            clear_storage
         ])
         .run(tauri::generate_context!());
     if let Err(e) = result {

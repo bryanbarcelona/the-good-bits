@@ -14,6 +14,8 @@ const SWATCHES = {
   cinematic: "linear-gradient(90deg,#0f8b8d,#f4a259)",
   energetic: "linear-gradient(90deg,#ff2e63,#ffde59)",
   mono: "linear-gradient(90deg,#ffffff,#222222)",
+  neon: "linear-gradient(90deg,#ff3fb4,#35e0ff)",
+  dreamy: "linear-gradient(90deg,#f7c6ff,#bcd7ff)",
 };
 
 const state = {
@@ -38,6 +40,18 @@ const state = {
   shown: 60,
   lastVideo: null,
   busy: false,
+  newTempo: null,
+  datesTouched: false,
+  titlePlace: "middle",
+};
+
+const BLENDS = {
+  cut: "Hard cut", fade: "Crossfade", fadeblack: "Through black", fadewhite: "White flash", fadegrays: "Through grey",
+  dissolve: "Film dissolve", slideleft: "Slide left", slideright: "Slide right", slideup: "Slide up", slidedown: "Slide down",
+  smoothleft: "Soft wipe left", smoothright: "Soft wipe right", smoothup: "Soft wipe up", wipeleft: "Wipe", wipetl: "Corner wipe",
+  coverleft: "Cover sideways", coverup: "Cover up", revealleft: "Reveal", circleopen: "Circle open", circleclose: "Circle close",
+  horzopen: "Split open", vertopen: "Curtain", diagtl: "Diagonal", hlslice: "Slices", vuslice: "Blinds", hlwind: "Wind",
+  squeezeh: "Squeeze", radial: "Clock sweep", zoomin: "Zoom in", hblur: "Blur", distance: "Melt", pixelize: "Pixels",
 };
 
 /* ---------- small helpers ---------- */
@@ -92,6 +106,9 @@ function request() {
     theme: state.theme,
     music: state.music,
     title: $("title").value,
+    subtitle: $("subtitle").value,
+    titleLow: state.titlePlace === "low",
+    titleScale: Number($("title-size").value),
     length: $("limit").checked ? Number($("length").value) : null,
     aspect: state.aspect,
     size: state.size,
@@ -128,6 +145,7 @@ const totalSeconds = () =>
 
 function select(index) {
   state.selected = index;
+  if (document.querySelector("main").classList.contains("side-closed")) $("fold-side").click();
   showTab("shot");
   render();
 }
@@ -210,7 +228,7 @@ function renderTimeline() {
     }
     node.append(el("span", { className: "length" }, `${seconds(shot).toFixed(1)} s`));
     if (shot.transition && i + 1 < timeline.shots.length) {
-      node.append(el("span", { className: "blend" }, shot.transition));
+      node.append(el("span", { className: "blend" }, BLENDS[shot.transition] ?? shot.transition));
     }
     node.append(el("div", { className: "grip", title: "Drag to change the length" }));
     node.title = shot.sources.map((s) => state.clips.get(s.item)?.name).join(" + ");
@@ -219,8 +237,9 @@ function renderTimeline() {
   });
   track.parentElement.scrollLeft = scroll;
   const short = state.musicSeconds !== null && totalSeconds() > state.musicSeconds + 0.5;
+  const paired = timeline.shots.filter((s) => s.sources.length > 1).length;
   $("timeline-info").textContent =
-    `${timeline.shots.length} shots · ${clock(totalSeconds())} · ${Math.round(60 / timeline.period)} BPM` +
+    `${timeline.shots.length} shots${paired ? ` (${paired} with clips side by side)` : ""} · ${clock(totalSeconds())} · ${Math.round(60 / timeline.period)} BPM` +
     (short ? ` · the music ends at ${clock(state.musicSeconds)}, the rest will be silent` : "");
 }
 
@@ -363,7 +382,7 @@ function renderInspector() {
     "select",
     { onchange: (e) => change((shots) => (shots[index].transition = e.target.value || null)) },
     el("option", { value: "" }, "follow the style"),
-    ...state.transitions.map((t) => el("option", { value: t, selected: t === shot.transition }, t)),
+    ...state.transitions.map((t) => el("option", { value: t, selected: t === shot.transition }, BLENDS[t] ?? t)),
   );
   const length = (delta) => change((shots) => (shots[index].beats = Math.max(1, Math.min(64, shots[index].beats + delta))));
 
@@ -385,6 +404,16 @@ function renderInspector() {
   );
 }
 
+/** The span of days the clips were taken on, in the system's own wording. */
+function clipDates() {
+  const times = [...state.clips.values()].filter((c) => !state.excluded.has(c.id) && c.taken > 0).map((c) => c.taken * 1000);
+  if (!times.length) return "";
+  const format = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+  const first = Math.min(...times);
+  const last = Math.max(...times);
+  return format.format(first) === format.format(last) ? format.format(first) : format.formatRange(first, last);
+}
+
 function renderChrome() {
   const hasClips = state.clips.size > 0;
   const hasShots = Boolean(state.timeline?.shots.length);
@@ -400,6 +429,14 @@ function renderChrome() {
   $("preview").disabled = !hasShots;
   $("export").disabled = !hasShots;
   $("reveal").hidden = !state.lastVideo;
+  const tempo = state.newTempo;
+  $("refit-box").hidden = !(
+    tempo && state.timeline && (Math.abs(tempo.period - state.timeline.period) > 0.001 || Math.abs(tempo.offset - state.timeline.offset) > 0.02)
+  );
+  const dates = clipDates();
+  if (!state.datesTouched) $("subtitle").value = dates;
+  $("use-dates").hidden = !dates || $("subtitle").value === dates;
+  $("text-options").hidden = !$("title").value && !$("subtitle").value;
 }
 
 function render() {
@@ -452,6 +489,7 @@ function makeEdit() {
     state.timeline = edit.timeline;
     state.unused = edit.unused;
     state.musicSeconds = edit.music_seconds;
+    state.newTempo = null;
     state.selected = -1;
     $("player").hidden = true;
   });
@@ -470,24 +508,31 @@ function showMusic(path, title, credit) {
   else listen.removeAttribute("src");
 }
 
-/** New music keeps the edit and moves its cuts onto the new beat. */
+/** New music keeps every cut where it is, so the preview only has to remix. */
 async function setMusic(path, title = path ? baseName(path) : "", credit = "") {
   const previous = [state.music, state.musicTitle, $("credit").value];
   if (path) await invoke("allow_music", { path }).catch(showError);
   showMusic(path, title, credit);
-  if (!state.timeline) return;
+  if (!state.timeline) return render();
   await job("Listening to the music", false, async () => {
     try {
       const tempo = await invoke("tempo", { request: request() });
-      const ratio = state.timeline.period / tempo.period;
-      change((shots) => shots.forEach((s) => (s.beats = Math.max(1, Math.min(64, Math.round(s.beats * ratio))))));
-      Object.assign(state.timeline, { period: tempo.period, offset: tempo.offset });
+      state.newTempo = path ? tempo : null;
       state.musicSeconds = tempo.music_seconds;
     } catch (error) {
       showMusic(...previous);
       throw error;
     }
   });
+}
+
+/** Moves the cuts onto the new track's beat, keeping the shots. */
+function refit() {
+  const tempo = state.newTempo;
+  const ratio = state.timeline.period / tempo.period;
+  change((shots) => shots.forEach((s) => (s.beats = Math.max(1, Math.min(64, Math.round(s.beats * ratio))))));
+  Object.assign(state.timeline, { period: tempo.period, offset: tempo.offset });
+  render();
 }
 
 async function exportVideo(preview) {
@@ -530,28 +575,38 @@ function matching() {
   );
 }
 
+/** Plays a track, streaming it from the composer if it is not on disk yet. */
+async function listenTo(track) {
+  const playing = state.listening === track.id;
+  stopListening();
+  if (playing) return renderTracks();
+  state.listening = track.id;
+  const player = $(track.path ? "listen" : "stream");
+  player.src = track.path ? tauri.core.convertFileSrc(track.path) : track.url;
+  await player.play().catch((error) => {
+    // Stopping a track before it starts is not a failure.
+    if (error.name !== "AbortError") showError(`Could not play “${track.title}”. Check your internet connection.`);
+  });
+  renderTracks();
+}
+
+function stopListening() {
+  state.listening = null;
+  $("listen").pause();
+  $("stream").pause();
+}
+
 function trackRow(track) {
-  const listen = $("listen");
-  const playing = !listen.paused && state.listening === track.id;
+  const playing = state.listening === track.id;
   return el(
     "div",
     { className: "track-row" },
-    el("button", {
-      className: "icon",
-      title: track.path ? "Listen" : "Download and listen",
-      onclick: async () => {
-        if (!listen.paused && state.listening === track.id) return listen.pause();
-        const path = await fetchTrack(track);
-        if (!path) return;
-        state.listening = track.id;
-        listen.src = tauri.core.convertFileSrc(path);
-        await listen.play().catch(showError);
-      },
-    }, playing ? "❚❚" : "▶"),
+    el("button", { className: "icon", title: "Listen", onclick: () => listenTo(track) }, playing ? "❚❚" : "▶"),
     el("div", {}, el("b", {}, track.title), el("span", { className: "muted" }, [track.artist, length(track.seconds), track.moods.join(", "), track.path ? "downloaded" : ""].filter(Boolean).join(" · "))),
     el("button", {
       className: state.music && state.music === track.path ? "primary" : "ghost",
       onclick: async () => {
+        stopListening();
         const path = await fetchTrack(track);
         if (!path) return;
         $("library").hidden = true;
@@ -571,7 +626,7 @@ function renderTracks() {
   $("tracks").replaceChildren(...rows);
 }
 
-const MOODS = ["Travel", "Acoustic", "Happy", "Uplifting", "Calm", "Nostalgic", "Energetic", "Cinematic", "Electronic", "Dark", "Downloaded"];
+const MOODS = ["Travel", "Acoustic", "Happy", "Uplifting", "Calm", "Nostalgic", "Energetic", "Cinematic", "Electronic", "Groovy", "Dark", "Downloaded"];
 
 function renderMoods() {
   $("moods").replaceChildren(
@@ -591,6 +646,7 @@ function renderMoods() {
 
 async function openAbout() {
   $("about").hidden = false;
+  showStorage();
   $("about-version").textContent = `Version ${state.version}`;
   try {
     if (!state.tracks.length) state.tracks = await invoke("stock_music");
@@ -606,6 +662,32 @@ async function openAbout() {
   }
 }
 
+async function showStorage() {
+  const size = (bytes) => `${(bytes / 1048576).toFixed(bytes < 10485760 ? 1 : 0)} MB`;
+  try {
+    const used = await invoke("storage");
+    $("storage-text").textContent = `Temporary files: ${size(used.temporary)} (old ones are removed automatically). Downloaded music: ${size(used.music)}.`;
+  } catch (error) {
+    showError(error);
+  }
+}
+
+async function clearStorage(music) {
+  // The player and the music may be using files that are about to go.
+  $("player").pause();
+  $("player").removeAttribute("src");
+  $("player").load();
+  $("player").hidden = true;
+  stopListening();
+  if (music) {
+    if (state.tracks.some((t) => t.path && t.path === state.music)) showMusic(null, "", "");
+    state.tracks = [];
+  }
+  await invoke("clear_storage", { music }).catch(showError);
+  await showStorage();
+  render();
+}
+
 async function openLibrary() {
   try {
     state.tracks = await invoke("stock_music");
@@ -619,7 +701,7 @@ async function openLibrary() {
 
 function closeLibrary() {
   $("library").hidden = true;
-  $("listen").pause();
+  stopListening();
 }
 
 /* ---------- wiring ---------- */
@@ -644,7 +726,7 @@ async function start() {
   $("clear").onclick = async () => {
     await invoke("clear_library");
     state.clips.clear();
-    Object.assign(state, { skipped: [], unused: [], timeline: null, selected: -1, undo: [], redo: [], lastVideo: null });
+    Object.assign(state, { datesTouched: false, newTempo: null, skipped: [], unused: [], timeline: null, selected: -1, undo: [], redo: [], lastVideo: null });
     state.favorites.clear();
     state.excluded.clear();
     $("player").hidden = true;
@@ -683,20 +765,26 @@ async function start() {
   };
   listen.addEventListener("play", playState);
   listen.addEventListener("pause", playState);
+  for (const player of [listen, $("stream")]) {
+    player.addEventListener("ended", () => {
+      state.listening = null;
+      if (!$("library").hidden) renderTracks();
+    });
+  }
   $("music-play").onclick = () => {
     if (!listen.paused) return listen.pause();
-    state.listening = null;
+    stopListening();
     const source = tauri.core.convertFileSrc(state.music);
     if (listen.src !== source) listen.src = source;
     listen.play().catch(showError);
   };
-  $("player").addEventListener("play", () => listen.pause());
+  $("player").addEventListener("play", stopListening);
   $("copy-credit").onclick = () =>
     navigator.clipboard.writeText(`Music: ${$("credit").value}`).then(
       () => ($("copy-credit").textContent = "Copied"),
       showError,
     ).then(() => setTimeout(() => ($("copy-credit").textContent = "Copy for the description"), 1500));
-  waves.follow([listen, $("player")], () => state.timeline?.period ?? 0.6);
+  glow.follow([listen, $("player")], () => state.timeline?.period ?? 0.6);
   $("volume").oninput = (e) => {
     const value = Number(e.target.value);
     $("volume-out").textContent = value ? `${Math.round(value * 100)}%` : "off";
@@ -708,6 +796,24 @@ async function start() {
       : "Every usable clip goes in.";
   };
   $("length").oninput = (e) => ($("length-out").textContent = clock(Number(e.target.value)));
+  segmented("title-place", (v) => (state.titlePlace = v));
+  $("title").oninput = renderChrome;
+  $("subtitle").oninput = () => {
+    state.datesTouched = true;
+    renderChrome();
+  };
+  $("use-dates").onclick = () => {
+    state.datesTouched = false;
+    renderChrome();
+  };
+  $("title-size").oninput = (e) => ($("title-size-out").textContent = `${Math.round(e.target.value * 100)}%`);
+  $("refit").onclick = refit;
+  $("clear-temp").onclick = () => clearStorage(false);
+  $("clear-music").onclick = () => clearStorage(true);
+  $("fold-side").onclick = () => {
+    const closed = document.querySelector("main").classList.toggle("side-closed");
+    $("fold-side").textContent = closed ? "‹" : "›";
+  };
   segmented("aspect", (v) => (state.aspect = v));
   segmented("size", (v) => (state.size = Number(v)));
   document.querySelector(".tabs").addEventListener("click", (e) => {

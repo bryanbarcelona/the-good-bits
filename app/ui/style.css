@@ -31,19 +31,7 @@ h1, h2, .brand { font-family: "Segoe UI Variable Display", "Segoe UI", system-ui
 h1 { margin: 0; font-size: 34px; font-weight: 700; letter-spacing: -0.02em; }
 h2 { margin: 0 0 8px; font-size: 11px; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); }
 
-/* Slowly drifting colour behind the glass panels. */
-.backdrop { position: fixed; inset: 0; z-index: -1; overflow: hidden; }
-.backdrop i { position: absolute; width: 60vw; height: 60vw; border-radius: 50%; opacity: 0.38; filter: blur(90px); animation: drift 26s ease-in-out infinite alternate; }
-.backdrop i:nth-child(1) { left: -15vw; top: -20vw; background: var(--b); }
-.backdrop i:nth-child(2) { right: -20vw; top: -10vw; background: var(--a); animation-duration: 34s; animation-delay: -9s; }
-.backdrop i:nth-child(3) { left: 20vw; bottom: -35vw; background: var(--c); animation-duration: 30s; animation-delay: -17s; }
-.backdrop i:nth-child(4) { right: 5vw; bottom: -30vw; background: #ffb457; opacity: 0.22; animation-duration: 42s; animation-delay: -5s; }
-@keyframes drift {
-  from { transform: translate(0, 0) scale(1); }
-  50% { transform: translate(9vw, 7vh) scale(1.18); }
-  to { transform: translate(-7vw, 11vh) scale(0.9); }
-}
-@media (prefers-reduced-motion: reduce) { .backdrop i, .spinner { animation: none !important; } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation: none !important; } }
 
 .titlebar { display: flex; align-items: center; height: 44px; margin: 0 -10px; padding-left: 16px; flex: none; }
 .brand { display: flex; align-items: center; gap: 9px; font-weight: 700; font-size: 14px; }
@@ -59,7 +47,10 @@ h2 { margin: 0 0 8px; font-size: 11px; font-weight: 600; letter-spacing: 0.12em;
 
 main { flex: 1; min-height: 0; display: grid; grid-template-columns: 250px minmax(0, 1fr) 290px; gap: 10px; }
 .settings, .side { min-height: 0; overflow: auto; padding: 14px; }
-.settings section + section { margin-top: 14px; }
+.settings details + details { margin-top: 14px; }
+.settings summary { display: flex; align-items: center; justify-content: space-between; cursor: pointer; list-style: none; }
+.settings summary::after { content: "⌄"; color: var(--muted); margin-bottom: 8px; transition: transform 0.2s; }
+.settings details:not([open]) summary::after { transform: rotate(-90deg); }
 
 button, input { font: inherit; color: inherit; }
 button { cursor: pointer; border: 1px solid var(--line); border-radius: 10px; background: rgba(255, 255, 255, 0.05); padding: 7px 14px; transition: background 0.15s, transform 0.15s, box-shadow 0.15s; }
@@ -163,7 +154,7 @@ select { flex: 1; min-width: 0; padding: 6px 8px; border-radius: 9px; border: 1p
 
 * { scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.18) transparent; }
 
-#waves { position: fixed; inset: 0; width: 100%; height: 100%; z-index: -1; pointer-events: none; }
+#glow { position: fixed; inset: 0; width: 100%; height: 100%; z-index: -1; pointer-events: none; }
 .panel { backdrop-filter: blur(9px) saturate(150%); }
 textarea { width: 100%; resize: none; margin-top: 4px; padding: 6px 9px; border-radius: 10px; border: 1px solid var(--line); background: rgba(0, 0, 0, 0.25); color: var(--text); font: inherit; font-size: 11px; user-select: text; }
 .settings .wide + .wide { margin-top: 6px; }
@@ -181,3 +172,10 @@ textarea { width: 100%; resize: none; margin-top: 4px; padding: 6px 9px; border-
 .about summary { cursor: pointer; padding: 5px 0; }
 .titles { white-space: pre-line; color: var(--muted); font-size: 12px; }
 #about { z-index: 1; }
+.side { position: relative; }
+.fold-side { float: right; padding: 3px 9px; margin-left: 4px; }
+main.side-closed { grid-template-columns: 250px minmax(0, 1fr) 44px; }
+main.side-closed .side { padding: 8px 6px; overflow: hidden; }
+main.side-closed .side > :not(.fold-side) { display: none; }
+input[type="text"] + input[type="text"] { margin-top: 6px; }
+button.link { border: 0; background: none; padding: 4px 0; color: var(--c); font-size: 12px; }
