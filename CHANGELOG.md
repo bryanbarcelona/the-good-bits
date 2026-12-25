@@ -1,0 +1,8 @@
+## v0.1.0 (2026-12-25)
+
+### Feat
+
+- vary shot lengths, strengthen styles, add intro text, quick re-preview and cleanup
+- add a stock music library with credits, an About section and sound-reactive waves
+- rename to The Good Bits and add a Tauri window with an editable timeline
+- desktop app that turns clips and photos into beat-cut montages
