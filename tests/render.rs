@@ -101,6 +101,8 @@ fn renders_the_expected_number_of_frames() {
         size: 240,
         clip_volume: 0.5,
         output: output.clone(),
+        credit: "'Test' by Someone - released under CC-BY 4.0. example.org".into(),
+        show_credit: true,
     };
     let summary = render::render(
         &tools,
@@ -116,6 +118,9 @@ fn renders_the_expected_number_of_frames() {
         (summary.seconds * 30.0).round() as u64
     );
     assert!((summary.bpm.expect("test step failed") - 120.0).abs() < 0.5);
+    let tags = tools.probe_json(&output).expect("test step failed");
+    let comment = tags["format"]["tags"]["comment"].as_str().unwrap_or("");
+    assert!(comment.contains("CC-BY 4.0"), "{comment}");
 }
 
 #[test]
@@ -158,6 +163,8 @@ fn refuses_to_overwrite_a_source_and_honours_cancel() {
         size: 240,
         clip_volume: 0.0,
         output: clip.clone(),
+        credit: String::new(),
+        show_credit: false,
     };
     let go = AtomicBool::new(false);
     assert!(render::render(&tools, &items, &settings, &go, &|_, _| {}).is_err());
@@ -225,6 +232,8 @@ fn an_edited_timeline_renders_to_its_own_length() {
         size: 240,
         clip_volume: 0.0,
         output: output.clone(),
+        credit: String::new(),
+        show_credit: false,
     };
     let beat = render::beat_of(&tools, &settings).expect("test step failed");
     let (mut timeline, _) = render::auto_edit(&items, &settings, &beat).expect("test step failed");

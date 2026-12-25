@@ -37,6 +37,10 @@ pub struct Settings {
     /// Volume of the clips' own sound, 0 to 1.
     pub clip_volume: f32,
     pub output: PathBuf,
+    /// Music attribution, stored in the file's metadata. Empty for none.
+    pub credit: String,
+    /// Also print the attribution over the last shot.
+    pub show_credit: bool,
 }
 
 impl Settings {
@@ -201,6 +205,25 @@ pub fn thumbnail(
     Ok(jpeg)
 }
 
+/// Breaks text between words so no line is longer than `width`, where possible.
+fn wrap(text: &str, width: usize) -> String {
+    let mut out = String::new();
+    let mut length = 0;
+    for word in text.split_whitespace() {
+        let size = word.chars().count();
+        if length > 0 && length + size + 1 > width {
+            out.push('\n');
+            length = 0;
+        } else if length > 0 {
+            out.push(' ');
+            length += 1;
+        }
+        out.push_str(word);
+        length += size;
+    }
+    out
+}
+
 struct Job<'a> {
     tools: &'a Tools,
     items: &'a [Item],
@@ -208,6 +231,7 @@ struct Job<'a> {
     plan: &'a Plan,
     dir: &'a Path,
     title_font: bool,
+    credit_font: bool,
 }
 
 impl Job<'_> {
@@ -295,6 +319,14 @@ impl Job<'_> {
                  x=(w-text_w)/2:y=(h-text_h)/2:\
                  alpha='if(lt(t,0.4),t/0.4,if(lt(t,{end:.2}),1,max(0,({seconds:.2}-t)/0.2)))'",
                 theme.title_color
+            ));
+        }
+        if i + 1 == self.plan.shots.len() && self.credit_font {
+            let size = (w.min(h) / 36).max(10);
+            finish.push_str(&format!(
+                ",drawtext=fontfile=credit.ttf:textfile=credit.txt:expansion=none:\
+                 fontsize={size}:fontcolor=white:box=1:boxcolor=black@0.5:boxborderw=6:\
+                 x=(w-text_w)/2:y=h-text_h-h/20"
             ));
         }
         let fade = FPS / 2;
@@ -529,6 +561,10 @@ fn mix_audio(ctx: &Job, seconds: f64, output: &Path, cancel: &AtomicBool) -> Res
             args.push(a.into());
         }
     }
+    if !settings.credit.trim().is_empty() {
+        args.push("-metadata".into());
+        args.push(format!("comment=Music: {}", settings.credit.trim()).into());
+    }
     for a in ["-c:v", "copy", "-movflags", "+faststart"] {
         args.push(a.into());
     }
@@ -620,6 +656,15 @@ pub fn render_timeline(
         std::fs::write(work.0.join("title.txt"), text.trim())?;
         title_font = true;
     }
+    let mut credit_font = false;
+    let credit = settings.credit.trim();
+    if settings.show_credit && !credit.is_empty() {
+        let font = font_file(false)
+            .context("no suitable font found for the credit; turn it off to continue")?;
+        std::fs::copy(font, work.0.join("credit.ttf"))?;
+        std::fs::write(work.0.join("credit.txt"), wrap(credit, 58))?;
+        credit_font = true;
+    }
     let ctx = Job {
         tools,
         items: &items,
@@ -627,6 +672,7 @@ pub fn render_timeline(
         plan: &plan,
         dir: &work.0,
         title_font,
+        credit_font,
     };
 
     let shots = plan.shots.len();

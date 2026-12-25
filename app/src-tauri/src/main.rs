@@ -14,7 +14,7 @@ use the_good_bits::library;
 use the_good_bits::media::{Kind, Skipped};
 use the_good_bits::plan::{Item, TRANSITIONS, Timeline};
 use the_good_bits::render::{self, Aspect, Settings};
-use the_good_bits::{VERSION, analyze, themes};
+use the_good_bits::{VERSION, analyze, stock, themes};
 
 #[derive(Default)]
 struct Library {
@@ -92,6 +92,8 @@ struct Request {
     aspect: String,
     size: u32,
     clip_volume: f32,
+    credit: String,
+    show_credit: bool,
 }
 
 impl Request {
@@ -109,6 +111,8 @@ impl Request {
             size: self.size.clamp(240, 2160),
             clip_volume: self.clip_volume.clamp(0.0, 1.0),
             output,
+            credit: self.credit.chars().take(300).collect(),
+            show_credit: self.show_credit,
         })
     }
 }
@@ -422,6 +426,12 @@ async fn export(
             &|fraction, text| report(&app, fraction, text),
         )
         .map_err(|e| format!("{e:#}"))?;
+        // Video sites want the credit in the description, so put it beside the file.
+        if !preview && !settings.credit.trim().is_empty() {
+            let note = format!("Music: {}\n", settings.credit.trim());
+            std::fs::write(output.with_extension("credits.txt"), note)
+                .map_err(|e| format!("the video was saved, but not its credits file: {e}"))?;
+        }
         app.asset_protocol_scope()
             .allow_file(&output)
             .map_err(|e| format!("the video was saved, but cannot be shown here: {e}"))?;
@@ -453,6 +463,55 @@ fn remove_old_previews(dir: &Path) {
 #[tauri::command]
 fn cancel(shared: State<'_, Shared>) {
     shared.cancel.store(true, Ordering::SeqCst);
+}
+
+fn music_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_data_dir()
+        .map(|d| d.join("music"))
+        .map_err(|e| e.to_string())
+}
+
+/// Lets the window play a music file.
+fn allow(app: &AppHandle, path: &Path) -> Result<(), String> {
+    app.asset_protocol_scope()
+        .allow_file(path)
+        .map_err(|e| format!("this file cannot be played here: {e}"))
+}
+
+#[tauri::command]
+fn stock_music(app: AppHandle) -> Result<Vec<stock::Listing>, String> {
+    let list = stock::listing(&music_dir(&app)?);
+    for path in list.iter().filter_map(|t| t.path.as_deref()) {
+        allow(&app, path)?;
+    }
+    Ok(list)
+}
+
+#[tauri::command]
+async fn fetch_track(app: AppHandle, id: String) -> Result<PathBuf, String> {
+    let track = stock::by_id(&id).ok_or("unknown track")?;
+    let dir = music_dir(&app)?;
+    blocking(move || {
+        report(&app, 0.0, format!("Downloading {}", track.title));
+        let last = std::cell::Cell::new(0.0f32);
+        let path = stock::fetch(track, &dir, &|fraction| {
+            if fraction - last.get() >= 0.01 {
+                last.set(fraction);
+                report(&app, fraction, format!("Downloading {}", track.title));
+            }
+        })
+        .map_err(|e| format!("{e:#}"))?;
+        allow(&app, &path)?;
+        Ok(path)
+    })
+    .await
+}
+
+/// Lets the window play a track the person picked from their own files.
+#[tauri::command]
+fn allow_music(app: AppHandle, path: PathBuf) -> Result<(), String> {
+    allow(&app, &path)
 }
 
 /// Shows a saved video in the file manager.
@@ -495,7 +554,10 @@ fn main() {
             frame,
             export,
             cancel,
-            reveal
+            reveal,
+            stock_music,
+            fetch_track,
+            allow_music
         ])
         .run(tauri::generate_context!());
     if let Err(e) = result {

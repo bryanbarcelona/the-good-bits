@@ -6,7 +6,8 @@ then lets you fine-tune it on a timeline. It runs entirely on your computer.
 ## What it does
 
 - Picks the best moment of each clip (sharpness, movement, exposure, loudness).
-- Cuts on the beat of a music track you choose.
+- Cuts on the beat of your own music, or of 1,370 stock tracks by Scott Buckley
+  and Kevin MacLeod (CC BY 4.0), with the credit filled in for you.
 - Nine styles: clean, minimal, modern, happy, dark, vintage, cinematic,
   energetic, mono.
 - Timeline: reorder, lengthen, swap clips, choose the moment, set transitions,
@@ -47,7 +48,7 @@ compiler fails under Git Bash.
 
 ## Not there yet
 
-- No music is included; bring your own track.
+- Music is downloaded on first use, so a new track needs an internet connection.
 - HEIC photos are not read. Export them as JPEG.
 - No face or smile detection.
 - Developed and tested on Windows only.

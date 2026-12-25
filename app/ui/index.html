@@ -8,10 +8,13 @@
 </head>
 <body>
 <div class="backdrop" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+<canvas id="waves" aria-hidden="true"></canvas>
+<audio id="listen" crossorigin="anonymous"></audio>
 
 <header class="titlebar" data-tauri-drag-region>
   <div class="brand" data-tauri-drag-region><span class="logo"></span>The Good Bits</div>
   <div class="status" id="summary" data-tauri-drag-region></div>
+  <button class="about-button" id="about-open">About</button>
   <div class="window-buttons">
     <button id="win-min" aria-label="Minimize"><svg viewBox="0 0 12 12"><path d="M2 6h8"/></svg></button>
     <button id="win-max" aria-label="Maximize"><svg viewBox="0 0 12 12"><rect x="2.5" y="2.5" width="7" height="7" rx="1.2"/></svg></button>
@@ -27,8 +30,15 @@
     </section>
     <section>
       <h2>Music</h2>
-      <button class="ghost wide" id="music-pick">Choose a track</button>
-      <div class="music-row" id="music-row" hidden><span id="music-name"></span><button class="icon" id="music-clear" aria-label="Remove music">×</button></div>
+      <button class="primary wide" id="stock-open">Stock music</button>
+      <button class="ghost wide" id="music-pick">Use my own file</button>
+      <div class="music-row" id="music-row" hidden><button class="icon" id="music-play" aria-label="Listen">▶</button><span id="music-name"></span><button class="icon" id="music-clear" aria-label="Remove music">×</button></div>
+      <div id="credit-box" hidden>
+        <label class="slider" for="credit">Music credit</label>
+        <textarea id="credit" rows="5" maxlength="300" placeholder="Who made this music?"></textarea>
+        <label class="switch"><input type="checkbox" id="show-credit" checked><span></span>Show it at the end</label>
+        <button class="ghost wide" id="copy-credit">Copy for the description</button>
+      </div>
       <label class="slider">Clip sound <output id="volume-out">off</output>
         <input type="range" id="volume" min="0" max="1" step="0.05" value="0">
       </label>
@@ -52,7 +62,7 @@
 
   <section class="stage">
     <div class="panel viewer">
-      <video id="player" controls hidden></video>
+      <video id="player" crossorigin="anonymous" controls hidden></video>
       <div class="empty" id="empty">
         <h1>Find the good bits</h1>
         <p>Drop a folder of holiday clips and photos here.</p>
@@ -112,6 +122,35 @@
   </div>
 </div>
 
+<div class="overlay" id="library" hidden>
+  <div class="panel library">
+    <div class="timeline-bar"><strong>Stock music</strong><span class="spacer"></span><button class="icon" id="library-close" aria-label="Close">×</button></div>
+    <p class="hint">All CC BY 4.0: free to use when you credit the composer, and the app fills in the credit. A track is downloaded from the composer's own site the first time you use it.</p>
+    <input type="text" id="track-search" placeholder="Search by title or composer">
+    <div class="chips" id="moods"></div>
+    <p class="hint" id="track-count"></p>
+    <div id="tracks"></div>
+  </div>
+</div>
+
+<div class="overlay" id="about" hidden>
+  <div class="panel library about">
+    <div class="timeline-bar"><strong>About The Good Bits</strong><span class="spacer"></span><button class="icon" id="about-close" aria-label="Close">×</button></div>
+    <p id="about-version"></p>
+    <h2>This program</h2>
+    <p>Released under the MIT licence. Copyright © 2026 Bryan Barcelona.</p>
+    <h2>Built with</h2>
+    <p><b>FFmpeg</b> (ffmpeg.org), run as a separate program. The build included with the installer is licensed under the GPL version 3; its licence and source details are in the program's <i>ffmpeg</i> folder.<br>
+    <b>Tauri</b> (MIT or Apache 2.0), <b>Rust</b> libraries (MIT or Apache 2.0).</p>
+    <h2>Music</h2>
+    <p>Stock music is licensed under Creative Commons Attribution 4.0 International, creativecommons.org/licenses/by/4.0. It is trimmed and faded to fit your video.</p>
+    <p><b>Scott Buckley</b>, www.scottbuckley.com.au<br><b>Kevin MacLeod</b>, incompetech.com</p>
+    <p class="hint">These composers are not affiliated with The Good Bits and do not endorse it.</p>
+    <div id="about-tracks"></div>
+  </div>
+</div>
+
+<script src="waves.js"></script>
 <script src="main.js"></script>
 </body>
 </html>

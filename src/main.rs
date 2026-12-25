@@ -50,6 +50,9 @@ struct Make {
     /// Volume of the clips' own sound, 0 to 1.
     #[arg(long, default_value_t = 0.0)]
     clip_volume: f32,
+    /// Music attribution to print on the last shot and store in the file.
+    #[arg(long, default_value = "")]
+    credit: String,
     #[arg(short, long, default_value = "goodbits-montage.mp4")]
     output: PathBuf,
     /// Folder containing ffmpeg and ffprobe.
@@ -91,6 +94,8 @@ fn make(args: Make) -> Result<()> {
         size: args.size,
         clip_volume: args.clip_volume.clamp(0.0, 1.0),
         output: args.output,
+        show_credit: !args.credit.is_empty(),
+        credit: args.credit,
     };
     let summary = render::render(&tools, &items, &settings, &cancel, &|p, what| {
         eprintln!("{:3.0}% {what}", p * 100.0)

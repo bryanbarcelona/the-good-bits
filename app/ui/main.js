@@ -32,6 +32,10 @@ const state = {
   aspect: "wide",
   size: 1080,
   music: null,
+  musicTitle: "",
+  tracks: [],
+  mood: "",
+  shown: 60,
   lastVideo: null,
   busy: false,
 };
@@ -92,6 +96,8 @@ function request() {
     aspect: state.aspect,
     size: state.size,
     clipVolume: Number($("volume").value),
+    credit: state.music ? $("credit").value : "",
+    showCredit: $("show-credit").checked,
   };
 }
 
@@ -451,13 +457,24 @@ function makeEdit() {
   });
 }
 
-/** New music keeps the edit and moves its cuts onto the new beat. */
-async function setMusic(path) {
-  const previous = state.music;
+function showMusic(path, title, credit) {
   state.music = path;
+  state.musicTitle = title;
   $("music-row").hidden = !path;
-  $("music-name").textContent = path ? baseName(path) : "";
-  $("music-pick").textContent = path ? "Change the track" : "Choose a track";
+  $("credit-box").hidden = !path;
+  $("music-name").textContent = title;
+  $("credit").value = credit;
+  const listen = $("listen");
+  listen.pause();
+  if (path) listen.src = tauri.core.convertFileSrc(path);
+  else listen.removeAttribute("src");
+}
+
+/** New music keeps the edit and moves its cuts onto the new beat. */
+async function setMusic(path, title = path ? baseName(path) : "", credit = "") {
+  const previous = [state.music, state.musicTitle, $("credit").value];
+  if (path) await invoke("allow_music", { path }).catch(showError);
+  showMusic(path, title, credit);
   if (!state.timeline) return;
   await job("Listening to the music", false, async () => {
     try {
@@ -467,9 +484,7 @@ async function setMusic(path) {
       Object.assign(state.timeline, { period: tempo.period, offset: tempo.offset });
       state.musicSeconds = tempo.music_seconds;
     } catch (error) {
-      state.music = previous;
-      $("music-name").textContent = previous ? baseName(previous) : "";
-      $("music-row").hidden = !previous;
+      showMusic(...previous);
       throw error;
     }
   });
@@ -489,6 +504,122 @@ async function exportVideo(preview) {
     player.play().catch(() => {});
     if (!preview) state.lastVideo = result.path;
   });
+}
+
+/* ---------- stock music ---------- */
+
+/** Downloads the track if needed and returns where it is. */
+async function fetchTrack(track) {
+  if (!track.path) {
+    await job(`Downloading ${track.title}`, false, async () => {
+      track.path = await invoke("fetch_track", { id: track.id });
+    });
+    renderTracks();
+  }
+  return track.path;
+}
+
+const length = (s) => (s ? clock(s) : "");
+
+function matching() {
+  const words = $("track-search").value.trim().toLowerCase().split(/\s+/);
+  return state.tracks.filter(
+    (t) =>
+      (!state.mood || (state.mood === "Downloaded" ? t.path : t.moods.includes(state.mood))) &&
+      words.every((w) => `${t.title} ${t.artist}`.toLowerCase().includes(w)),
+  );
+}
+
+function trackRow(track) {
+  const listen = $("listen");
+  const playing = !listen.paused && state.listening === track.id;
+  return el(
+    "div",
+    { className: "track-row" },
+    el("button", {
+      className: "icon",
+      title: track.path ? "Listen" : "Download and listen",
+      onclick: async () => {
+        if (!listen.paused && state.listening === track.id) return listen.pause();
+        const path = await fetchTrack(track);
+        if (!path) return;
+        state.listening = track.id;
+        listen.src = tauri.core.convertFileSrc(path);
+        await listen.play().catch(showError);
+      },
+    }, playing ? "❚❚" : "▶"),
+    el("div", {}, el("b", {}, track.title), el("span", { className: "muted" }, [track.artist, length(track.seconds), track.moods.join(", "), track.path ? "downloaded" : ""].filter(Boolean).join(" · "))),
+    el("button", {
+      className: state.music && state.music === track.path ? "primary" : "ghost",
+      onclick: async () => {
+        const path = await fetchTrack(track);
+        if (!path) return;
+        $("library").hidden = true;
+        await setMusic(path, `${track.title} · ${track.artist}`, track.credit);
+      },
+    }, "Use"),
+  );
+}
+
+function renderTracks() {
+  const found = matching();
+  $("track-count").textContent = `${found.length} of ${state.tracks.length} tracks`;
+  const rows = found.slice(0, state.shown).map(trackRow);
+  if (found.length > state.shown) {
+    rows.push(el("button", { className: "ghost wide", onclick: () => { state.shown += 60; renderTracks(); } }, "Show more"));
+  }
+  $("tracks").replaceChildren(...rows);
+}
+
+const MOODS = ["Travel", "Acoustic", "Happy", "Uplifting", "Calm", "Nostalgic", "Energetic", "Cinematic", "Electronic", "Dark", "Downloaded"];
+
+function renderMoods() {
+  $("moods").replaceChildren(
+    ...["", ...MOODS].map((mood) =>
+      el("button", {
+        className: state.mood === mood ? "on" : "",
+        onclick: () => {
+          state.mood = mood;
+          state.shown = 60;
+          renderMoods();
+          renderTracks();
+        },
+      }, mood || "All"),
+    ),
+  );
+}
+
+async function openAbout() {
+  $("about").hidden = false;
+  $("about-version").textContent = `Version ${state.version}`;
+  try {
+    if (!state.tracks.length) state.tracks = await invoke("stock_music");
+    const artists = [...new Set(state.tracks.map((t) => t.artist))].sort();
+    $("about-tracks").replaceChildren(
+      ...artists.map((artist) => {
+        const titles = state.tracks.filter((t) => t.artist === artist).map((t) => t.title);
+        return el("details", {}, el("summary", {}, `${artist}: all ${titles.length} titles`), el("p", { className: "titles" }, titles.join("\n")));
+      }),
+    );
+  } catch (error) {
+    showError(error);
+  }
+}
+
+async function openLibrary() {
+  try {
+    state.tracks = await invoke("stock_music");
+    renderMoods();
+    renderTracks();
+    $("library").hidden = false;
+  } catch (error) {
+    showError(error);
+  }
+}
+
+function closeLibrary() {
+  $("library").hidden = true;
+  $("listen").pause();
 }
 
 /* ---------- wiring ---------- */
@@ -537,6 +668,35 @@ async function start() {
     if (file) await setMusic(file);
   };
   $("music-clear").onclick = () => setMusic(null);
+  $("stock-open").onclick = openLibrary;
+  $("library-close").onclick = closeLibrary;
+  $("track-search").oninput = () => {
+    state.shown = 60;
+    renderTracks();
+  };
+  $("about-open").onclick = openAbout;
+  $("about-close").onclick = () => ($("about").hidden = true);
+  const listen = $("listen");
+  const playState = () => {
+    $("music-play").textContent = listen.paused ? "▶" : "❚❚";
+    if (!$("library").hidden) renderTracks();
+  };
+  listen.addEventListener("play", playState);
+  listen.addEventListener("pause", playState);
+  $("music-play").onclick = () => {
+    if (!listen.paused) return listen.pause();
+    state.listening = null;
+    const source = tauri.core.convertFileSrc(state.music);
+    if (listen.src !== source) listen.src = source;
+    listen.play().catch(showError);
+  };
+  $("player").addEventListener("play", () => listen.pause());
+  $("copy-credit").onclick = () =>
+    navigator.clipboard.writeText(`Music: ${$("credit").value}`).then(
+      () => ($("copy-credit").textContent = "Copied"),
+      showError,
+    ).then(() => setTimeout(() => ($("copy-credit").textContent = "Copy for the description"), 1500));
+  waves.follow([listen, $("player")], () => state.timeline?.period ?? 0.6);
   $("volume").oninput = (e) => {
     const value = Number(e.target.value);
     $("volume-out").textContent = value ? `${Math.round(value * 100)}%` : "off";
@@ -574,6 +734,7 @@ async function start() {
 
   const info = await invoke("app_info");
   state.transitions = info.transitions;
+  state.version = info.version;
   $("version").textContent = info.version + (info.encoder === "Nvenc" ? " · NVIDIA encoder" : "");
   $("themes").replaceChildren(
     ...info.themes.map((theme) => {
