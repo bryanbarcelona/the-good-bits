@@ -8,14 +8,13 @@ then lets you fine-tune it on a timeline. It runs entirely on your computer.
 - Picks the best moment of each clip (sharpness, movement, exposure, loudness).
 - Cuts on the beat of your own music, or of 1,700 stock tracks by Scott Buckley,
   Kevin MacLeod and Jason Shaw (CC BY 4.0), with the credit filled in for you.
-- Nine styles: clean, minimal, modern, happy, dark, vintage, cinematic,
-  energetic, mono.
+- Eleven styles, each with its own colour look and transitions: clean, minimal,
+  modern, happy, neon, dreamy, dark, vintage, cinematic, energetic, mono.
 - Timeline: reorder, lengthen, swap clips, choose the moment, set transitions,
   split screens, undo and redo.
 - Lists every file it could not use, and why.
 - Portrait clips side by side, slow zoom on photos, shot lengths that follow the
   footage, an intro title with the trip's dates, and optional original sound.
-- Eleven styles, each with its own colour look and transitions.
 - Optional place names from your clips' GPS positions, looked up offline
   ([GeoNames](https://www.geonames.org), CC BY 4.0).
 - 16:9, 9:16 or 1:1, up to 4K, HDR footage converted to SDR.
@@ -23,7 +22,12 @@ then lets you fine-tune it on a timeline. It runs entirely on your computer.
 
 ## Install
 
-The Windows installer includes FFmpeg. No administrator rights are needed.
+Download the Windows installer from the
+[releases page](https://github.com/bryanbarcelona/the-good-bits/releases). It
+includes FFmpeg and needs no administrator rights. It is not code-signed, so
+Windows may warn before running it.
+
+This is an early release: expect rough edges.
 
 ## Command line
 
