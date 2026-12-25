@@ -1,3 +1,9 @@
+## v0.3.0 (2026-12-26)
+
+### Feat
+
+- smarter shot lengths, reactive background, music seeking and Jason Shaw tracks
+
 ## v0.2.0 (2026-12-25)
 
 ### Feat
