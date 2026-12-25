@@ -17,7 +17,7 @@ jobs:
       - name: Fetch FFmpeg
         shell: pwsh
         run: |
-          Invoke-WebRequest https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-7.0-full_build.7z -OutFile ffmpeg.7z
+          Invoke-WebRequest https://github.com/GyanD/codexffmpeg/releases/download/7.0/ffmpeg-7.0-full_build.7z -OutFile ffmpeg.7z
           7z x ffmpeg.7z
       - name: Build the installer
         shell: pwsh
