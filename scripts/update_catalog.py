@@ -33,7 +33,7 @@ MOODS = {
     "Dark": r"dark|suspens|tension|ominous|horror|eerie|mysteri|somber|sombre",
     "Electronic": r"electronic|synth|ambient|chill|lo-?fi|dance",
 }
-VARIANTS = re.compile(r"nomelody|no_melody|nolead|pianoonly|_loop|_stem|_alt|_short", re.I)
+VARIANTS = re.compile(r"nomelody|no_melody|nolead|pianoonly|_loop|_stem|_alt|_short", re.IGNORECASE)
 
 
 def read(url: str) -> bytes:
@@ -60,7 +60,9 @@ def text(markup: str) -> str:
 
 
 def moods(description: str) -> list[str]:
-    return [name for name, pattern in MOODS.items() if re.search(pattern, description, re.I)]
+    return [
+        name for name, pattern in MOODS.items() if re.search(pattern, description, re.IGNORECASE)
+    ]
 
 
 def plain(name: str) -> str:
@@ -75,9 +77,9 @@ def scott_buckley() -> list[dict]:
     tracks = []
     for post in pages("posts?_fields=title,link,content"):
         body = post["content"]["rendered"]
-        if not re.search(r"Attribution 4\.0", body, re.I):
+        if not re.search(r"Attribution 4\.0", body, re.IGNORECASE):
             continue
-        links = re.findall(r'href="(https://[^"?]+/uploads/[^"?]+\.mp3)', body, re.I)
+        links = re.findall(r'href="(https://[^"?]+/uploads/[^"?]+\.mp3)', body, re.IGNORECASE)
         links = [u for u in dict.fromkeys(links) if not VARIANTS.search(u)]
         if not links:
             continue
