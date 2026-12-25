@@ -40,13 +40,13 @@ pub fn saved_dir_file() -> Option<PathBuf> {
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join("reelsmith").join("ffmpeg-dir.txt"))
+    Some(base.join("the-good-bits").join("ffmpeg-dir.txt"))
 }
 
 fn candidate_dirs(explicit: Option<&Path>) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     dirs.extend(explicit.map(Path::to_path_buf));
-    dirs.extend(std::env::var_os("REELSMITH_FFMPEG_DIR").map(PathBuf::from));
+    dirs.extend(std::env::var_os("GOODBITS_FFMPEG_DIR").map(PathBuf::from));
     if let Some(saved) = saved_dir_file().and_then(|f| std::fs::read_to_string(f).ok()) {
         dirs.push(PathBuf::from(saved.trim()));
     }
@@ -81,8 +81,8 @@ impl Tools {
             }
         }
         bail!(
-            "FFmpeg was not found. Put ffmpeg and ffprobe next to reelsmith, add them to PATH, \
-             or set REELSMITH_FFMPEG_DIR."
+            "FFmpeg was not found. Put ffmpeg and ffprobe next to The Good Bits, add them to PATH, \
+             or set GOODBITS_FFMPEG_DIR."
         )
     }
 
@@ -167,7 +167,13 @@ impl Tools {
             .output()
             .context("could not start ffprobe")?;
         if !out.status.success() {
-            bail!("ffprobe could not read {}", path.display());
+            let err = String::from_utf8_lossy(&out.stderr);
+            let detail = err
+                .lines()
+                .last()
+                .unwrap_or("no details")
+                .replace(&path.display().to_string(), "the file");
+            bail!("damaged, unfinished or not really a video ({detail})");
         }
         Ok(serde_json::from_slice(&out.stdout)?)
     }

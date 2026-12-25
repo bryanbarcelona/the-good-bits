@@ -1,52 +1,56 @@
-# Reelsmith
+# The Good Bits
 
-Turns a folder of holiday clips and photos into a short montage cut to music. It
-runs entirely on your computer.
+Turns a folder of holiday clips and photos into a short montage cut to music,
+then lets you fine-tune it on a timeline. It runs entirely on your computer.
 
 ## What it does
 
 - Picks the best moment of each clip (sharpness, movement, exposure, loudness).
 - Cuts on the beat of a music track you choose.
-- Nine themes: clean, minimal, modern, happy, dark, vintage, cinematic,
+- Nine styles: clean, minimal, modern, happy, dark, vintage, cinematic,
   energetic, mono.
-- Shows portrait clips side by side in landscape videos (and stacks landscape
-  clips in portrait videos).
-- Slow zoom on photos, title card, optional original clip sound.
-- Favourites, excluding, reordering and hand-picking the moment.
+- Timeline: reorder, lengthen, swap clips, choose the moment, set transitions,
+  split screens, undo and redo.
+- Lists every file it could not use, and why.
+- Portrait clips side by side, slow zoom on photos, title card, optional original
+  clip sound.
 - 16:9, 9:16 or 1:1, up to 4K, HDR footage converted to SDR.
 - Uses the NVIDIA hardware encoder when present.
 
-## Requirements
+## Install
 
-FFmpeg 6 or newer (`ffmpeg` and `ffprobe`), built with the `drawtext` and
-`zscale` filters. Put both next to the program, on `PATH`, or set
-`REELSMITH_FFMPEG_DIR`.
+The Windows installer includes FFmpeg. No administrator rights are needed.
 
-## Use
+## Command line
 
-Start the program without arguments to open the window: add a folder, pick a
-style and a track, press **Quick preview**, then **Create video**.
-
-From a terminal:
+`goodbits` does the same without a window. It needs `ffmpeg` and `ffprobe` next
+to it, on `PATH`, or in `GOODBITS_FFMPEG_DIR`.
 
 ```sh
-reelsmith make ~/Pictures/crete --theme happy --music song.mp3 --title "Crete" --duration 150
-reelsmith themes
+goodbits make ~/Pictures/crete --theme happy --music song.mp3 --title "Crete"
+goodbits themes
 ```
 
 ## Build
 
-```sh
-cargo build --release
-cargo test
+Rust 1.92 or newer, and Node (for the Tauri bundler).
+
+```powershell
+cargo test --workspace
+cargo run -p the-good-bits-app
+.\scripts\package.ps1 -FfmpegDir C:\path\to\ffmpeg-build
 ```
+
+The app needs FFmpeg 6 or newer with the `drawtext` and `zscale` filters. On
+Windows with the GNU toolchain, build the app from PowerShell: the resource
+compiler fails under Git Bash.
 
 ## Not there yet
 
 - No music is included; bring your own track.
-- HEIC photos are skipped. Export them as JPEG.
+- HEIC photos are not read. Export them as JPEG.
 - No face or smile detection.
-- Developed and tested on Windows. Linux and macOS are built by CI but have not
-  been tried by hand.
+- Developed and tested on Windows only.
 
-Licensed under the MIT licence.
+MIT licence. The installer also carries FFmpeg, which is under the GPL; its
+licence is installed with it.

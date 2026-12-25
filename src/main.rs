@@ -1,20 +1,18 @@
-mod gui;
+//! Command line. The window is a separate program in `app/`.
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
-use reelsmith::ffmpeg::Tools;
-use reelsmith::plan::Item;
-use reelsmith::render::{Aspect, Settings};
-use reelsmith::{VERSION, analyze, media, render, themes};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
+use the_good_bits::ffmpeg::Tools;
+use the_good_bits::render::{Aspect, Settings};
+use the_good_bits::{VERSION, library, render, themes};
 
 #[derive(Parser)]
-#[command(version = VERSION, about = "Make a music montage from your clips and photos")]
+#[command(name = "goodbits", version = VERSION, about = "Make a music montage from your clips and photos")]
 struct Cli {
-    /// Run without arguments to open the window.
     #[command(subcommand)]
-    command: Option<Command>,
+    command: Command,
 }
 
 #[derive(Subcommand)]
@@ -52,7 +50,7 @@ struct Make {
     /// Volume of the clips' own sound, 0 to 1.
     #[arg(long, default_value_t = 0.0)]
     clip_volume: f32,
-    #[arg(short, long, default_value = "reelsmith-montage.mp4")]
+    #[arg(short, long, default_value = "goodbits-montage.mp4")]
     output: PathBuf,
     /// Folder containing ffmpeg and ffprobe.
     #[arg(long)]
@@ -61,26 +59,24 @@ struct Make {
 
 fn make(args: Make) -> Result<()> {
     let theme = themes::by_name(&args.theme)
-        .with_context(|| format!("unknown theme '{}', see `reelsmith themes`", args.theme))?;
+        .with_context(|| format!("unknown theme '{}', see `goodbits themes`", args.theme))?;
     let tools = Tools::locate(args.ffmpeg_dir.as_deref())?;
-    let (files, mut skipped) = media::find_files(&args.folder)?;
-    let mut items = Vec::new();
-    for (n, path) in files.iter().enumerate() {
-        eprintln!("Looking at {}/{}: {}", n + 1, files.len(), path.display());
-        match media::probe(&tools, path)
-            .and_then(|m| analyze::analyze(&tools, &m).map(|a| Item::new(m, a)))
-        {
-            Ok(item) => items.push(item),
-            Err(e) => skipped.push(format!("{}: {e:#}", path.display())),
-        }
+    let cancel = AtomicBool::new(false);
+    let found = library::import(
+        &tools,
+        std::slice::from_ref(&args.folder),
+        None,
+        &cancel,
+        &|n, total, name| eprintln!("Looking at {n}/{total}: {name}"),
+    )?;
+    for note in &found.skipped {
+        eprintln!("Skipped {}: {}", note.path.display(), note.reason);
     }
-    for note in &skipped {
-        eprintln!("Skipped {note}");
-    }
+    let items = found.items;
+    eprintln!("{} usable, {} skipped", items.len(), found.skipped.len());
     if items.is_empty() {
         bail!("no usable clips or photos in {}", args.folder.display());
     }
-    items.sort_by_key(|i| i.media.taken);
 
     let settings = Settings {
         theme,
@@ -96,13 +92,9 @@ fn make(args: Make) -> Result<()> {
         clip_volume: args.clip_volume.clamp(0.0, 1.0),
         output: args.output,
     };
-    let summary = render::render(
-        &tools,
-        &items,
-        &settings,
-        &AtomicBool::new(false),
-        &|p, what| eprintln!("{:3.0}% {what}", p * 100.0),
-    )?;
+    let summary = render::render(&tools, &items, &settings, &cancel, &|p, what| {
+        eprintln!("{:3.0}% {what}", p * 100.0)
+    })?;
     let tempo = summary
         .bpm
         .map_or(String::new(), |b| format!(", cut to {b:.0} BPM"));
@@ -116,30 +108,14 @@ fn make(args: Make) -> Result<()> {
     Ok(())
 }
 
-/// Double-clicking the program on Windows would otherwise leave an empty console open.
-fn hide_console() {
-    #[cfg(windows)]
-    {
-        #[link(name = "kernel32")]
-        unsafe extern "system" {
-            safe fn FreeConsole() -> i32;
-        }
-        FreeConsole();
-    }
-}
-
 fn main() -> Result<()> {
     match Cli::parse().command {
-        None => {
-            hide_console();
-            gui::run()
-        }
-        Some(Command::Themes) => {
+        Command::Themes => {
             for t in themes::THEMES {
                 println!("{:10} {}", t.name, t.description);
             }
             Ok(())
         }
-        Some(Command::Make(args)) => make(*args),
+        Command::Make(args) => make(*args),
     }
 }

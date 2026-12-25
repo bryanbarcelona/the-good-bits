@@ -4,15 +4,12 @@ on:
     branches: [main]
   pull_request:
 
+env:
+  GOODBITS_REQUIRE_FFMPEG: "1"
+
 jobs:
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    env:
-      REELSMITH_REQUIRE_FFMPEG: "1"
+  windows:
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
         with:
@@ -20,10 +17,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core libxkbcommon-dev libgl1-mesa-dev
-      - if: runner.os == 'Windows'
-        run: choco install ffmpeg -y --no-progress
+      - run: choco install ffmpeg -y --no-progress
       - run: cargo fmt --check
-      - run: cargo clippy --all-targets --locked -- -D warnings
-      - run: cargo test --locked
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+
+  engine-on-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core
+      - run: cargo test -p the-good-bits --locked

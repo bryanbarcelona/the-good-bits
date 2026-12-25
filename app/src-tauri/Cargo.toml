@@ -1,0 +1,28 @@
+[package]
+name = "the-good-bits-app"
+# No version here: the packaging script passes the git tag to the bundler.
+edition.workspace = true
+rust-version.workspace = true
+description = "The Good Bits"
+license.workspace = true
+publish.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+anyhow = "1.0.105"
+base64 = "0.22"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tauri = { version = "2", features = ["protocol-asset"] }
+tauri-plugin-dialog = "2"
+the-good-bits = { path = "../.." }
+
+[features]
+default = ["custom-protocol"]
+# Serves the bundled interface instead of looking for a development server.
+custom-protocol = ["tauri/custom-protocol"]
+
+[lints]
+workspace = true

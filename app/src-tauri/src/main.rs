@@ -1,0 +1,505 @@
+//! The window's back end. The interface in `app/ui` calls these commands.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use tauri::{AppHandle, Emitter, Manager, State};
+use the_good_bits::ffmpeg::{self, Tools};
+use the_good_bits::library;
+use the_good_bits::media::{Kind, Skipped};
+use the_good_bits::plan::{Item, TRANSITIONS, Timeline};
+use the_good_bits::render::{self, Aspect, Settings};
+use the_good_bits::{VERSION, analyze, themes};
+
+#[derive(Default)]
+struct Library {
+    tools: Option<Tools>,
+    /// Indices are what timelines refer to, so items are only ever appended.
+    items: Vec<Item>,
+}
+
+#[derive(Default, Clone)]
+struct Shared {
+    library: Arc<Mutex<Library>>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Shared {
+    fn library(&self) -> MutexGuard<'_, Library> {
+        // A panic elsewhere leaves the list intact, so keep using it.
+        self.library.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn tools(&self) -> Result<Tools, String> {
+        self.library()
+            .tools
+            .clone()
+            .ok_or_else(|| "FFmpeg was not found. Use \"Locate FFmpeg\".".to_string())
+    }
+}
+
+#[derive(Serialize)]
+struct ThemeInfo {
+    name: &'static str,
+    description: &'static str,
+}
+
+#[derive(Serialize)]
+struct Info {
+    version: &'static str,
+    ffmpeg: bool,
+    encoder: Option<String>,
+    themes: Vec<ThemeInfo>,
+    transitions: &'static [&'static str],
+}
+
+#[derive(Serialize)]
+struct Clip {
+    id: usize,
+    name: String,
+    photo: bool,
+    portrait: bool,
+    duration: f64,
+    taken: i64,
+    thumb: Option<String>,
+}
+
+#[derive(Serialize)]
+struct Aside {
+    name: String,
+    path: String,
+    reason: String,
+}
+
+#[derive(Serialize)]
+struct Imported {
+    clips: Vec<Clip>,
+    skipped: Vec<Aside>,
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct Request {
+    theme: String,
+    music: Option<PathBuf>,
+    title: String,
+    length: Option<f64>,
+    aspect: String,
+    size: u32,
+    clip_volume: f32,
+}
+
+impl Request {
+    fn settings(&self, output: PathBuf) -> Result<Settings, String> {
+        Ok(Settings {
+            theme: themes::by_name(&self.theme).ok_or("unknown style")?,
+            music: self.music.clone(),
+            title: self.title.clone(),
+            target_secs: self.length,
+            aspect: match self.aspect.as_str() {
+                "tall" => Aspect::Tall,
+                "square" => Aspect::Square,
+                _ => Aspect::Wide,
+            },
+            size: self.size.clamp(240, 2160),
+            clip_volume: self.clip_volume.clamp(0.0, 1.0),
+            output,
+        })
+    }
+}
+
+#[derive(Serialize)]
+struct Unused {
+    id: usize,
+    reason: &'static str,
+}
+
+#[derive(Serialize)]
+struct Edit {
+    timeline: Timeline,
+    unused: Vec<Unused>,
+    music_seconds: Option<f64>,
+}
+
+#[derive(Serialize)]
+struct Tempo {
+    period: f64,
+    offset: f64,
+    music_seconds: Option<f64>,
+}
+
+#[derive(Serialize)]
+struct Rendered {
+    path: String,
+    seconds: f64,
+    shots: usize,
+}
+
+#[derive(Serialize, Clone)]
+struct Progress {
+    fraction: f32,
+    text: String,
+}
+
+fn report(app: &AppHandle, fraction: f32, text: impl Into<String>) {
+    let progress = Progress {
+        fraction,
+        text: text.into(),
+    };
+    // The window may be closing; progress has nowhere else to go.
+    let _ = app.emit("progress", progress);
+}
+
+fn data_url(jpeg: &[u8]) -> String {
+    let data = base64::engine::general_purpose::STANDARD.encode(jpeg);
+    format!("data:image/jpeg;base64,{data}")
+}
+
+/// Runs slow work away from the window thread.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|e| format!("the task stopped unexpectedly: {e}"))?
+}
+
+#[tauri::command]
+async fn app_info(shared: State<'_, Shared>) -> Result<Info, String> {
+    let shared = shared.inner().clone();
+    blocking(move || {
+        let known = shared.library().tools.clone();
+        let tools = known.or_else(|| Tools::locate(None).ok());
+        shared.library().tools = tools.clone();
+        Ok(Info {
+            version: VERSION,
+            ffmpeg: tools.is_some(),
+            encoder: tools.map(|t| format!("{:?}", t.encoder)),
+            themes: themes::THEMES
+                .iter()
+                .map(|t| ThemeInfo {
+                    name: t.name,
+                    description: t.description,
+                })
+                .collect(),
+            transitions: TRANSITIONS,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn locate_ffmpeg(shared: State<'_, Shared>, dir: PathBuf) -> Result<(), String> {
+    let shared = shared.inner().clone();
+    blocking(move || {
+        let tools = Tools::locate(Some(&dir)).map_err(|e| e.to_string())?;
+        shared.library().tools = Some(tools);
+        if let Some(file) = ffmpeg::saved_dir_file()
+            && let Some(parent) = file.parent()
+        {
+            std::fs::create_dir_all(parent)
+                .and_then(|()| std::fs::write(&file, dir.to_string_lossy().as_bytes()))
+                .map_err(|e| format!("FFmpeg works, but the folder was not saved: {e}"))?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+fn aside(skipped: Skipped) -> Aside {
+    Aside {
+        name: skipped
+            .path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
+        path: skipped.path.to_string_lossy().into_owned(),
+        reason: skipped.reason,
+    }
+}
+
+fn clip(tools: &Tools, id: usize, item: &Item) -> Clip {
+    let media = &item.media;
+    let at = analyze::best_windows(&item.analysis.scores, media.duration, 2.0, 1)
+        .first()
+        .map_or(0.0, |w| w.0);
+    Clip {
+        id,
+        name: media.name(),
+        photo: media.kind == Kind::Photo,
+        portrait: media.is_portrait(),
+        duration: media.duration,
+        taken: media.taken,
+        thumb: render::thumbnail(tools, media, at, 240, 240)
+            .ok()
+            .map(|j| data_url(&j)),
+    }
+}
+
+#[tauri::command]
+async fn import_paths(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    paths: Vec<PathBuf>,
+) -> Result<Imported, String> {
+    let shared = shared.inner().clone();
+    blocking(move || {
+        let tools = shared.tools()?;
+        shared.cancel.store(false, Ordering::SeqCst);
+        let cache = app.path().app_cache_dir().ok().map(|d| d.join("analysis"));
+        report(&app, 0.0, "Looking for clips");
+        let found = library::import(
+            &tools,
+            &paths,
+            cache.as_deref(),
+            &shared.cancel,
+            &|n, total, name| {
+                report(
+                    &app,
+                    n as f32 / total.max(1) as f32,
+                    format!("Analyzing {n} of {total}: {name}"),
+                );
+            },
+        )
+        .map_err(|e| format!("{e:#}"))?;
+
+        let added: Vec<(usize, Item)> = {
+            let mut library = shared.library();
+            let mut added = Vec::new();
+            for item in found.items {
+                if library
+                    .items
+                    .iter()
+                    .all(|i| i.media.path != item.media.path)
+                {
+                    added.push((library.items.len(), item.clone()));
+                    library.items.push(item);
+                }
+            }
+            added
+        };
+        report(&app, 1.0, "Making thumbnails");
+        Ok(Imported {
+            clips: added.iter().map(|(id, i)| clip(&tools, *id, i)).collect(),
+            skipped: found.skipped.into_iter().map(aside).collect(),
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+fn clear_library(shared: State<'_, Shared>) {
+    shared.library().items.clear();
+}
+
+#[tauri::command]
+async fn auto_edit(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    request: Request,
+    favorites: Vec<usize>,
+    excluded: Vec<usize>,
+) -> Result<Edit, String> {
+    let shared = shared.inner().clone();
+    blocking(move || {
+        let tools = shared.tools()?;
+        let settings = request.settings(PathBuf::from("unused.mp4"))?;
+        report(&app, 0.2, "Listening to the music");
+        let beat = render::beat_of(&tools, &settings).map_err(|e| format!("{e:#}"))?;
+
+        // The edit runs in capture order; ids in the result refer to the library.
+        let mut items: Vec<(usize, Item)> =
+            shared.library().items.iter().cloned().enumerate().collect();
+        items.sort_by_key(|(_, i)| i.media.taken);
+        let ids: Vec<usize> = items.iter().map(|(id, _)| *id).collect();
+        let items: Vec<Item> = items
+            .into_iter()
+            .map(|(id, mut item)| {
+                item.favorite = favorites.contains(&id);
+                item.include = !excluded.contains(&id);
+                item
+            })
+            .collect();
+
+        report(&app, 0.8, "Choosing the good bits");
+        let (mut timeline, left_out) =
+            render::auto_edit(&items, &settings, &beat).map_err(|e| format!("{e:#}"))?;
+        for shot in &mut timeline.shots {
+            for source in &mut shot.sources {
+                source.item = ids[source.item];
+            }
+        }
+        Ok(Edit {
+            timeline,
+            unused: left_out
+                .into_iter()
+                .map(|l| Unused {
+                    id: ids[l.item],
+                    reason: l.reason,
+                })
+                .collect(),
+            music_seconds: settings.music.is_some().then_some(beat.duration),
+        })
+    })
+    .await
+}
+
+/// The beat grid for new music, so an edited timeline can keep its shots.
+#[tauri::command]
+async fn tempo(shared: State<'_, Shared>, request: Request) -> Result<Tempo, String> {
+    let shared = shared.inner().clone();
+    blocking(move || {
+        let tools = shared.tools()?;
+        let settings = request.settings(PathBuf::from("unused.mp4"))?;
+        let beat = render::beat_of(&tools, &settings).map_err(|e| format!("{e:#}"))?;
+        Ok(Tempo {
+            period: beat.period,
+            offset: beat.offset,
+            music_seconds: settings.music.is_some().then_some(beat.duration),
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn frame(shared: State<'_, Shared>, id: usize, time: f64) -> Result<String, String> {
+    let shared = shared.inner().clone();
+    blocking(move || {
+        let tools = shared.tools()?;
+        let media = shared
+            .library()
+            .items
+            .get(id)
+            .map(|i| i.media.clone())
+            .ok_or("that clip is no longer loaded")?;
+        render::thumbnail(&tools, &media, time.max(0.0), 480, 480)
+            .map(|j| data_url(&j))
+            .map_err(|e| format!("{e:#}"))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn export(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    request: Request,
+    timeline: Timeline,
+    output: Option<PathBuf>,
+) -> Result<Rendered, String> {
+    let shared = shared.inner().clone();
+    blocking(move || {
+        let tools = shared.tools()?;
+        shared.cancel.store(false, Ordering::SeqCst);
+        let preview = output.is_none();
+        let output = match output {
+            Some(path) => path,
+            None => {
+                let dir = app.path().app_cache_dir().map_err(|e| e.to_string())?;
+                std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                remove_old_previews(&dir);
+                let stamp = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis());
+                dir.join(format!("goodbits-preview-{stamp}.mp4"))
+            }
+        };
+        let mut settings = request.settings(output.clone())?;
+        if preview {
+            settings.size = 360;
+        }
+        let items = shared.library().items.clone();
+        let summary = render::render_timeline(
+            &tools,
+            &items,
+            &timeline,
+            &settings,
+            &shared.cancel,
+            &|fraction, text| report(&app, fraction, text),
+        )
+        .map_err(|e| format!("{e:#}"))?;
+        app.asset_protocol_scope()
+            .allow_file(&output)
+            .map_err(|e| format!("the video was saved, but cannot be shown here: {e}"))?;
+        Ok(Rendered {
+            path: output.to_string_lossy().into_owned(),
+            seconds: summary.seconds,
+            shots: summary.shots,
+        })
+    })
+    .await
+}
+
+fn remove_old_previews(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with("goodbits-preview-")
+        {
+            // One still open in a player stays until next time.
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+#[tauri::command]
+fn cancel(shared: State<'_, Shared>) {
+    shared.cancel.store(true, Ordering::SeqCst);
+}
+
+/// Shows a saved video in the file manager.
+#[tauri::command]
+fn reveal(path: PathBuf) -> Result<(), String> {
+    let mut command = if cfg!(windows) {
+        let mut c = Command::new("explorer");
+        c.arg("/select,").arg(&path);
+        c
+    } else if cfg!(target_os = "macos") {
+        let mut c = Command::new("open");
+        c.arg("-R").arg(&path);
+        c
+    } else {
+        let mut c = Command::new("xdg-open");
+        c.arg(path.parent().unwrap_or(&path));
+        c
+    };
+    // A windowed program has no console handles to hand down.
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(drop)
+        .map_err(|e| format!("could not open the folder: {e}"))
+}
+
+fn main() {
+    let result = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(Shared::default())
+        .invoke_handler(tauri::generate_handler![
+            app_info,
+            locate_ffmpeg,
+            import_paths,
+            clear_library,
+            auto_edit,
+            tempo,
+            frame,
+            export,
+            cancel,
+            reveal
+        ])
+        .run(tauri::generate_context!());
+    if let Err(e) = result {
+        eprintln!("The Good Bits could not start: {e}");
+        std::process::exit(1);
+    }
+}

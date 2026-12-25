@@ -1,21 +1,18 @@
 //! End-to-end renders of generated footage. Skipped when FFmpeg is not installed,
-//! unless REELSMITH_REQUIRE_FFMPEG is set.
+//! unless GOODBITS_REQUIRE_FFMPEG is set.
 
-use reelsmith::ffmpeg::Tools;
-use reelsmith::plan::Item;
-use reelsmith::render::{Aspect, Settings, render};
-use reelsmith::{analyze, media, themes};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
+use the_good_bits::ffmpeg::Tools;
+use the_good_bits::plan::Item;
+use the_good_bits::render::{self, Aspect, Settings};
+use the_good_bits::{library, media, themes};
 
 fn tools() -> Option<Tools> {
     match Tools::locate(None) {
         Ok(tools) => Some(tools),
         Err(e) => {
-            assert!(
-                std::env::var_os("REELSMITH_REQUIRE_FFMPEG").is_none(),
-                "{e}"
-            );
+            assert!(std::env::var_os("GOODBITS_REQUIRE_FFMPEG").is_none(), "{e}");
             eprintln!("skipped: {e}");
             None
         }
@@ -48,15 +45,10 @@ fn generate(tools: &Tools, source: &str, extra: &[&str], out: &Path) {
 }
 
 fn load(tools: &Tools, folder: &Path) -> Vec<Item> {
-    let (files, _) = media::find_files(folder).expect("test step failed");
-    files
-        .iter()
-        .map(|f| {
-            let m = media::probe(tools, f).expect("test step failed");
-            let a = analyze::analyze(tools, &m).expect("test step failed");
-            Item::new(m, a)
-        })
-        .collect()
+    let cancel = AtomicBool::new(false);
+    library::import(tools, &[folder.to_path_buf()], None, &cancel, &|_, _, _| {})
+        .expect("test step failed")
+        .items
 }
 
 fn frames(tools: &Tools, file: &Path) -> u64 {
@@ -99,7 +91,7 @@ fn renders_the_expected_number_of_frames() {
     let items = load(&tools, &dir.0);
     assert_eq!(items.len(), 3);
 
-    let output = dir.0.join("reelsmith-out.mp4");
+    let output = dir.0.join("goodbits-out.mp4");
     let settings = Settings {
         theme: themes::by_name("modern").expect("test step failed"),
         music: Some(music),
@@ -110,7 +102,7 @@ fn renders_the_expected_number_of_frames() {
         clip_volume: 0.5,
         output: output.clone(),
     };
-    let summary = render(
+    let summary = render::render(
         &tools,
         &items,
         &settings,
@@ -168,10 +160,82 @@ fn refuses_to_overwrite_a_source_and_honours_cancel() {
         output: clip.clone(),
     };
     let go = AtomicBool::new(false);
-    assert!(render(&tools, &items, &settings, &go, &|_, _| {}).is_err());
+    assert!(render::render(&tools, &items, &settings, &go, &|_, _| {}).is_err());
 
     settings.output = dir.0.join("out.mp4");
     let stop = AtomicBool::new(true);
-    assert!(render(&tools, &items, &settings, &stop, &|_, _| {}).is_err());
+    assert!(render::render(&tools, &items, &settings, &stop, &|_, _| {}).is_err());
     assert!(!settings.output.exists());
+}
+
+#[test]
+fn reports_every_file_it_leaves_out_and_reuses_the_cache() {
+    let Some(tools) = tools() else { return };
+    let dir = Dir::new("report");
+    generate(
+        &tools,
+        "testsrc2=s=320x240:d=2",
+        &[],
+        &dir.0.join("good.mp4"),
+    );
+    for name in ["broken.mp4", "photo.heic", "notes.txt"] {
+        std::fs::write(dir.0.join(name), "nonsense").expect("test step failed");
+    }
+    let cache = dir.0.join(".cache");
+    let cancel = AtomicBool::new(false);
+    for _ in 0..2 {
+        let found = library::import(
+            &tools,
+            std::slice::from_ref(&dir.0),
+            Some(&cache),
+            &cancel,
+            &|_, _, _| {},
+        )
+        .expect("test step failed");
+        assert_eq!(found.items.len(), 1);
+        assert_eq!(found.skipped.len(), 3);
+        assert!(found.skipped.iter().all(|s| !s.reason.is_empty()));
+    }
+    assert_eq!(
+        std::fs::read_dir(cache).expect("test step failed").count(),
+        1
+    );
+}
+
+#[test]
+fn an_edited_timeline_renders_to_its_own_length() {
+    let Some(tools) = tools() else { return };
+    let dir = Dir::new("timeline");
+    for (n, source) in ["testsrc2", "testsrc", "smptebars"].iter().enumerate() {
+        generate(
+            &tools,
+            &format!("{source}=s=320x240:r=30:d=6"),
+            &["-pix_fmt", "yuv420p"],
+            &dir.0.join(format!("{n}.mp4")),
+        );
+    }
+    let items = load(&tools, &dir.0);
+    let output = dir.0.join("goodbits-edit.mp4");
+    let settings = Settings {
+        theme: themes::by_name("clean").expect("test step failed"),
+        music: None,
+        title: String::new(),
+        target_secs: None,
+        aspect: Aspect::Square,
+        size: 240,
+        clip_volume: 0.0,
+        output: output.clone(),
+    };
+    let beat = render::beat_of(&tools, &settings).expect("test step failed");
+    let (mut timeline, _) = render::auto_edit(&items, &settings, &beat).expect("test step failed");
+    // What a person does in the window: reorder, lengthen, cut hard, pick a blend.
+    timeline.shots.reverse();
+    timeline.shots[0].beats += 3;
+    timeline.shots[0].transition = Some("cut".into());
+    timeline.shots[1].transition = Some("circleopen".into());
+    let go = AtomicBool::new(false);
+    render::render_timeline(&tools, &items, &timeline, &settings, &go, &|_, _| {})
+        .expect("test step failed");
+    let plan = timeline.plan(settings.theme, render::FPS);
+    assert_eq!(frames(&tools, &output), u64::from(plan.total_frames()));
 }

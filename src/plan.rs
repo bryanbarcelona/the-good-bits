@@ -5,6 +5,7 @@ use crate::media::{Kind, Media};
 use crate::music::Beat;
 use crate::themes::Theme;
 use anyhow::{Result, bail};
+use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug)]
 pub struct Item {
@@ -29,7 +30,28 @@ impl Item {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+/// Transitions a shot may use. These names end up inside an FFmpeg filter graph,
+/// so anything else is rejected.
+pub const TRANSITIONS: &[&str] = &[
+    "cut",
+    "fade",
+    "fadeblack",
+    "fadewhite",
+    "dissolve",
+    "slideleft",
+    "slideright",
+    "slideup",
+    "smoothleft",
+    "smoothright",
+    "smoothup",
+    "wipeleft",
+    "circleopen",
+    "radial",
+    "zoomin",
+    "pixelize",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Source {
     /// Index into the item list.
     pub item: usize,
@@ -37,33 +59,129 @@ pub struct Source {
     pub start: f64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Shot {
     /// One source fills the frame; two or three are shown side by side.
     pub sources: Vec<Source>,
-    /// Frames between this shot's cut points.
-    pub frames: u32,
+    /// Length in beats, so edits keep every cut on the beat.
+    pub beats: u32,
+    /// Transition into the next shot. `None` follows the theme.
+    #[serde(default)]
+    pub transition: Option<String>,
 }
 
+/// The editable montage.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Timeline {
+    pub shots: Vec<Shot>,
+    /// Seconds between beats.
+    pub period: f64,
+    /// Time of the first beat.
+    pub offset: f64,
+}
+
+/// The blend between two neighbouring shots; `frames` is zero for a hard cut.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Join {
+    pub frames: u32,
+    pub name: String,
+}
+
+/// A timeline measured out in frames.
 #[derive(Clone, Debug)]
 pub struct Plan {
     pub shots: Vec<Shot>,
-    /// Frames each transition lasts.
-    pub transition: u32,
+    /// Frames between each shot's cut points.
+    pub frames: Vec<u32>,
+    /// One fewer than the shots.
+    pub joins: Vec<Join>,
 }
 
 impl Plan {
     pub fn total_frames(&self) -> u32 {
-        self.shots.iter().map(|s| s.frames).sum()
+        self.frames.iter().sum()
+    }
+
+    pub fn join_before(&self, i: usize) -> u32 {
+        i.checked_sub(1)
+            .and_then(|i| self.joins.get(i))
+            .map_or(0, |j| j.frames)
+    }
+
+    pub fn join_after(&self, i: usize) -> u32 {
+        self.joins.get(i).map_or(0, |j| j.frames)
     }
 
     /// Frames to render for shot `i`, including its share of the neighbouring transitions.
     pub fn segment_frames(&self, i: usize) -> u32 {
-        let half = self.transition / 2;
-        let before = if i > 0 { half } else { 0 };
-        let after = if i + 1 < self.shots.len() { half } else { 0 };
-        self.shots[i].frames + before + after
+        self.frames[i] + self.join_before(i) / 2 + self.join_after(i) / 2
     }
+}
+
+impl Timeline {
+    /// Rejects timelines that could not be rendered. `items` is the library size.
+    pub fn validate(&self, items: usize) -> Result<()> {
+        if self.shots.is_empty() {
+            bail!("the timeline is empty");
+        }
+        if !(self.period > 0.1 && self.period < 5.0 && self.offset >= 0.0 && self.offset < 60.0) {
+            bail!("the timeline has an impossible tempo");
+        }
+        for (n, shot) in self.shots.iter().enumerate() {
+            let ok_sources = (1..=3).contains(&shot.sources.len())
+                && shot
+                    .sources
+                    .iter()
+                    .all(|s| s.item < items && s.start.is_finite() && s.start >= 0.0);
+            if !ok_sources || !(1..=64).contains(&shot.beats) {
+                bail!("shot {} of the timeline is invalid", n + 1);
+            }
+            if let Some(name) = &shot.transition
+                && !TRANSITIONS.contains(&name.as_str())
+            {
+                bail!("unknown transition '{name}'");
+            }
+        }
+        Ok(())
+    }
+
+    pub fn plan(&self, theme: &Theme, fps: u32) -> Plan {
+        let mut frames = Vec::new();
+        let mut beats = 0;
+        let mut previous = 0;
+        for shot in &self.shots {
+            beats += shot.beats;
+            // Cut points are rounded from the running time so error never accumulates.
+            let at = self.offset + f64::from(beats) * self.period;
+            let cut = (at * f64::from(fps)).round() as u32;
+            frames.push(cut - previous);
+            previous = cut;
+        }
+        let wanted = ((theme.transition_secs * f64::from(fps)).round() as u32) & !1;
+        let joins = (0..self.shots.len().saturating_sub(1))
+            .map(|i| {
+                let chosen = self.shots[i].transition.as_deref();
+                let name = chosen.unwrap_or(theme.transitions[i % theme.transitions.len()]);
+                let room = frames[i].min(frames[i + 1]).saturating_sub(2) & !1;
+                Join {
+                    frames: if name == "cut" { 0 } else { wanted.min(room) },
+                    name: name.to_string(),
+                }
+            })
+            .collect();
+        Plan {
+            shots: self.shots.clone(),
+            frames,
+            joins,
+        }
+    }
+}
+
+/// Why a file in the library does not appear in the montage.
+#[derive(Clone, Debug, Serialize)]
+pub struct LeftOut {
+    pub item: usize,
+    pub reason: &'static str,
 }
 
 struct Candidate {
@@ -122,9 +240,8 @@ pub fn build(
     theme: &Theme,
     beat: &Beat,
     target_secs: Option<f64>,
-    fps: u32,
     portrait_output: bool,
-) -> Result<Plan> {
+) -> Result<(Timeline, Vec<LeftOut>)> {
     let groups = group(items, portrait_output);
     if groups.is_empty() {
         bail!("nothing to use: add clips or photos and keep at least one selected");
@@ -193,32 +310,45 @@ pub fn build(
     // Back into the user's order; further moments of a clip follow the first.
     chosen.sort_by_key(|c| (c.items[0], c.take));
 
-    let mut transition = ((theme.transition_secs * f64::from(fps)).round() as u32) & !1;
-    let mut shots = Vec::new();
-    let mut elapsed = 0.0;
-    let mut previous_cut = 0;
-    for c in &chosen {
-        let length = length_of(c.favorite);
-        elapsed += length;
-        // Cut points are rounded from the running time so error never accumulates.
-        let cut = ((beat.offset + elapsed) * f64::from(fps)).round() as u32;
-        let sources = c
-            .items
-            .iter()
-            .map(|&i| Source {
-                item: i,
-                start: window_score(&items[i], c.take, length).map_or(0.0, |w| w.0),
-            })
-            .collect();
-        shots.push(Shot {
-            sources,
-            frames: cut - previous_cut,
-        });
-        previous_cut = cut;
-    }
-    let shortest = shots.iter().map(|s| s.frames).min().unwrap_or(1);
-    transition = transition.min(shortest.saturating_sub(2) & !1);
-    Ok(Plan { shots, transition })
+    let shots: Vec<Shot> = chosen
+        .iter()
+        .map(|c| {
+            let length = length_of(c.favorite);
+            Shot {
+                sources: c
+                    .items
+                    .iter()
+                    .map(|&i| Source {
+                        item: i,
+                        start: window_score(&items[i], c.take, length).map_or(0.0, |w| w.0),
+                    })
+                    .collect(),
+                beats: (length / beat.period).round().max(1.0) as u32,
+                transition: None,
+            }
+        })
+        .collect();
+
+    let too_short = limit < target_secs.unwrap_or(f64::INFINITY);
+    let left_out = (0..items.len())
+        .filter(|i| !shots.iter().any(|s| s.sources.iter().any(|x| x.item == *i)))
+        .map(|item| LeftOut {
+            item,
+            reason: if !items[item].include {
+                "You excluded it"
+            } else if too_short {
+                "The music is too short to fit every clip"
+            } else {
+                "Did not fit the length limit; stronger moments were chosen"
+            },
+        })
+        .collect();
+    let timeline = Timeline {
+        shots,
+        period: beat.period,
+        offset: beat.offset,
+    };
+    Ok((timeline, left_out))
 }
 
 #[cfg(test)]
@@ -263,7 +393,8 @@ mod tests {
         let items: Vec<Item> = (0..20).map(|_| item(false, 30.0)).collect();
         let beat = Beat::silent();
         for target in [15.0, 40.0, 120.0] {
-            let plan = build(&items, &THEMES[0], &beat, Some(target), 30, false).unwrap();
+            let (timeline, _) = build(&items, &THEMES[0], &beat, Some(target), false).unwrap();
+            let plan = timeline.plan(&THEMES[0], 30);
             let secs = f64::from(plan.total_frames()) / 30.0;
             assert!(
                 secs <= target + 0.1 && secs > target - 5.0,
@@ -276,7 +407,35 @@ mod tests {
     fn favourites_survive_trimming() {
         let mut items: Vec<Item> = (0..20).map(|_| item(false, 10.0)).collect();
         items[13].favorite = true;
-        let plan = build(&items, &THEMES[0], &Beat::silent(), Some(10.0), 30, false).unwrap();
-        assert!(plan.shots.iter().any(|s| s.sources[0].item == 13));
+        let (timeline, left_out) =
+            build(&items, &THEMES[0], &Beat::silent(), Some(10.0), false).unwrap();
+        assert!(timeline.shots.iter().any(|s| s.sources[0].item == 13));
+        assert_eq!(timeline.shots.len() + left_out.len(), items.len());
+    }
+
+    #[test]
+    fn without_a_limit_every_clip_is_used() {
+        let items: Vec<Item> = (0..107).map(|_| item(false, 5.0)).collect();
+        let (timeline, left_out) = build(&items, &THEMES[0], &Beat::silent(), None, false).unwrap();
+        assert_eq!(timeline.shots.len(), 107);
+        assert!(left_out.is_empty());
+    }
+
+    #[test]
+    fn a_hard_cut_takes_no_transition_frames() {
+        let items: Vec<Item> = (0..3).map(|_| item(false, 10.0)).collect();
+        let (mut timeline, _) = build(&items, &THEMES[0], &Beat::silent(), None, false).unwrap();
+        timeline.shots[0].transition = Some("cut".into());
+        let plan = timeline.plan(&THEMES[0], 30);
+        assert_eq!(plan.joins[0].frames, 0);
+        assert!(plan.joins[1].frames > 0);
+    }
+
+    #[test]
+    fn rejects_text_that_is_not_a_transition() {
+        let items = [item(false, 10.0)];
+        let (mut timeline, _) = build(&items, &THEMES[0], &Beat::silent(), None, false).unwrap();
+        timeline.shots[0].transition = Some("fade[out];movie=x".into());
+        assert!(timeline.validate(1).is_err());
     }
 }

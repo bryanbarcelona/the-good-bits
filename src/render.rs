@@ -7,7 +7,7 @@
 use crate::ffmpeg::Tools;
 use crate::media::{Kind, Media};
 use crate::music::{self, Beat};
-use crate::plan::{self, Item, Plan, Shot};
+use crate::plan::{self, Item, Plan, Shot, Timeline};
 use crate::themes::Theme;
 use anyhow::{Context, Result, bail};
 use std::ffi::OsString;
@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-const FPS: u32 = 30;
+pub const FPS: u32 = 30;
 const WORKERS: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -65,7 +65,7 @@ impl WorkDir {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("reelsmith-{}-{nanos}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("goodbits-{}-{nanos}", std::process::id()));
         std::fs::create_dir_all(&dir)?;
         Ok(WorkDir(dir))
     }
@@ -157,9 +157,14 @@ fn source_chain(media: &Media, n: usize, w: u32, h: u32, frames: u32) -> String 
     chain
 }
 
-/// One RGBA picture of the clip at `at` seconds, letterboxed to `size`.
-pub fn thumbnail(tools: &Tools, media: &Media, at: f64, size: [usize; 2]) -> Result<Vec<u8>> {
-    let [w, h] = size;
+/// A JPEG picture of the clip at `at` seconds, fitted inside `width` x `height`.
+pub fn thumbnail(
+    tools: &Tools,
+    media: &Media,
+    at: f64,
+    width: u32,
+    height: u32,
+) -> Result<Vec<u8>> {
     let mut args: Vec<OsString> = Vec::new();
     let mut filter = String::new();
     if media.kind == Kind::Photo {
@@ -172,22 +177,28 @@ pub fn thumbnail(tools: &Tools, media: &Media, at: f64, size: [usize; 2]) -> Res
     args.push("-i".into());
     args.push(media.path.clone().into());
     filter.push_str(&format!(
-        "scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2"
+        "scale={width}:{height}:force_original_aspect_ratio=decrease,format=yuvj420p"
     ));
     for a in [
         "-frames:v",
         "1",
         "-vf",
         &filter,
-        "-pix_fmt",
-        "rgba",
+        "-c:v",
+        "mjpeg",
+        "-q:v",
+        "4",
         "-f",
-        "rawvideo",
+        "image2pipe",
         "pipe:1",
     ] {
         args.push(a.into());
     }
-    tools.pipe(args)
+    let jpeg = tools.pipe(args)?;
+    if jpeg.is_empty() {
+        bail!("no picture at {at:.1} s in {}", media.name());
+    }
+    Ok(jpeg)
 }
 
 struct Job<'a> {
@@ -339,26 +350,27 @@ impl Job<'_> {
 
     /// The part of shot `i` that no transition touches.
     fn body(&self, i: usize) -> Result<()> {
-        let t = self.plan.transition;
-        let start = if i > 0 { t } else { 0 };
-        let tail = if i + 1 < self.plan.shots.len() { t } else { 0 };
-        let end = self.plan.segment_frames(i) - tail;
+        let start = self.plan.join_before(i);
+        let end = self.plan.segment_frames(i) - self.plan.join_after(i);
         let graph = format!(
             "[0:v]trim=start_frame={start}:end_frame={end},setpts=PTS-STARTPTS,fps={FPS}[out]"
         );
         self.encode_part(&[i], &graph, end - start, &format!("body{i}.mp4"))
     }
 
-    /// The blend from shot `i` into the next.
+    /// The blend from shot `i` into the next. Hard cuts have none.
     fn transition(&self, i: usize) -> Result<()> {
-        let t = self.plan.transition;
+        let join = &self.plan.joins[i];
+        let t = join.frames;
+        if t == 0 {
+            return Ok(());
+        }
         let from = self.plan.segment_frames(i) - t;
-        let names = self.settings.theme.transitions;
         let graph = format!(
             "[0:v]trim=start_frame={from},setpts=PTS-STARTPTS,fps={FPS}[a];\
              [1:v]trim=end_frame={t},setpts=PTS-STARTPTS,fps={FPS}[b];\
              [a][b]xfade=transition={}:duration={:.4}:offset=0,format=yuv420p[out]",
-            names[i % names.len()],
+            join.name,
             f64::from(t) / f64::from(FPS),
         );
         self.encode_part(&[i, i + 1], &graph, t, &format!("join{i}.mp4"))
@@ -415,8 +427,8 @@ fn clip_track(ctx: &Job, cancel: &AtomicBool) -> Result<()> {
         }
         let source = shot.sources[0];
         let media = &ctx.items[source.item].media;
-        let length = f64::from(shot.frames) / f64::from(FPS);
-        let samples = u64::from(shot.frames) * u64::from(48_000 / FPS);
+        let length = f64::from(ctx.plan.frames[i]) / f64::from(FPS);
+        let samples = u64::from(ctx.plan.frames[i]) * u64::from(48_000 / FPS);
         let mut args: Vec<OsString> = Vec::new();
         if media.has_audio {
             for a in ["-ss", &format!("{:.3}", source.start), "-vn", "-i"] {
@@ -524,9 +536,47 @@ fn mix_audio(ctx: &Job, seconds: f64, output: &Path, cancel: &AtomicBool) -> Res
     ctx.tools.run(args, Some(ctx.dir))
 }
 
+/// Beat grid of the chosen music, or a steady default without it.
+pub fn beat_of(tools: &Tools, settings: &Settings) -> Result<Beat> {
+    Ok(match &settings.music {
+        Some(path) => music::analyze(tools, path)?,
+        None => Beat::silent(),
+    })
+}
+
+/// The automatic edit: which moments, in what order, for how many beats.
+pub fn auto_edit(
+    items: &[Item],
+    settings: &Settings,
+    beat: &Beat,
+) -> Result<(Timeline, Vec<plan::LeftOut>)> {
+    plan::build(
+        items,
+        settings.theme,
+        beat,
+        settings.target_secs,
+        settings.aspect == Aspect::Tall,
+    )
+}
+
+/// Makes the automatic edit and renders it.
 pub fn render(
     tools: &Tools,
     items: &[Item],
+    settings: &Settings,
+    cancel: &AtomicBool,
+    progress: &(dyn Fn(f32, &str) + Sync),
+) -> Result<Summary> {
+    progress(0.0, "Listening to the music");
+    let beat = beat_of(tools, settings)?;
+    let (timeline, _) = auto_edit(items, settings, &beat)?;
+    render_timeline(tools, items, &timeline, settings, cancel, progress)
+}
+
+pub fn render_timeline(
+    tools: &Tools,
+    items: &[Item],
+    timeline: &Timeline,
     settings: &Settings,
     cancel: &AtomicBool,
     progress: &(dyn Fn(f32, &str) + Sync),
@@ -554,19 +604,8 @@ pub fn render(
         ..settings.clone()
     };
 
-    progress(0.0, "Listening to the music");
-    let beat = match &settings.music {
-        Some(path) => music::analyze(tools, path)?,
-        None => Beat::silent(),
-    };
-    let plan = plan::build(
-        &items,
-        settings.theme,
-        &beat,
-        settings.target_secs,
-        FPS,
-        settings.aspect == Aspect::Tall,
-    )?;
+    timeline.validate(items.len())?;
+    let plan = timeline.plan(settings.theme, FPS);
     let work = WorkDir::new()?;
     let mut title_font = false;
     if !settings.title.trim().is_empty() {
@@ -591,7 +630,7 @@ pub fn render(
     };
 
     let shots = plan.shots.len();
-    let joins = if plan.transition > 0 { shots - 1 } else { 0 };
+    let joins = shots - 1;
     parallel(
         shots,
         cancel,
@@ -620,7 +659,7 @@ pub fn render(
     let mut list = String::new();
     for i in 0..shots {
         list.push_str(&format!("file body{i}.mp4\n"));
-        if i < joins {
+        if plan.join_after(i) > 0 {
             list.push_str(&format!("file join{i}.mp4\n"));
         }
     }
@@ -664,6 +703,6 @@ pub fn render(
     Ok(Summary {
         seconds,
         shots,
-        bpm: settings.music.is_some().then(|| beat.bpm()),
+        bpm: settings.music.is_some().then(|| 60.0 / timeline.period),
     })
 }

@@ -1,36 +1,44 @@
 # Design
 
-## Modules
+## Parts
 
-| Module    | Job |
-|-----------|-----|
-| `media`   | Find files, read size, rotation, capture time, HDR |
-| `analyze` | Score each quarter second of a clip |
-| `music`   | Tempo and phase from spectral flux |
-| `plan`    | Choose moments, group clips, place cuts on beats |
-| `render`  | Build FFmpeg filter graphs and join the pieces |
-| `ffmpeg`  | The only module that starts FFmpeg |
-| `gui`     | The window (egui) |
+| Where           | Job |
+|-----------------|-----|
+| `src/media`     | Find files, read size, rotation, capture time, HDR; say why a file is skipped |
+| `src/analyze`   | Score each quarter second of a clip |
+| `src/library`   | Import on several threads, cache analysis |
+| `src/music`     | Tempo and phase from spectral flux |
+| `src/plan`      | Automatic edit, the editable timeline, frame plan |
+| `src/render`    | FFmpeg filter graphs, joining the pieces |
+| `src/ffmpeg`    | The only module that starts FFmpeg |
+| `src/main`      | `goodbits` command line |
+| `app/src-tauri` | Commands the window calls |
+| `app/ui`        | The window: plain HTML, CSS and JavaScript, no build step |
 
 ## Decisions
 
-**Rust.** One native program with nothing else to install besides FFmpeg.
+**Rust and Tauri.** One native engine, a web interface with its own title bar.
 
-**FFmpeg as a separate program, not linked in.** Linking needs FFmpeg's
-development libraries and a much longer build, and ties the program's licence to
-the FFmpeg build (GPL with x264). Running the executables keeps this project MIT
-and lets users choose their build. The cost is two extra files to ship. A linked
-version means replacing `ffmpeg.rs` and the filter-graph calls in `render.rs`.
+**Timeline in beats.** Shot lengths are whole beats, so any edit keeps every cut
+on the music. Frames are derived from the running time, and the joined frame
+count is checked against the plan.
 
-**Shots are rendered separately.** Each is split into a body and transition
-pieces, joined without re-encoding. Memory stays flat for long montages. Cut
-points are computed from the running time, and the joined frame count is checked
-against the plan, so cuts cannot drift off the beat unnoticed.
+**FFmpeg runs as a separate program and ships beside the app.** Linking it would
+need its development libraries and put the app under FFmpeg's licence. The
+installer pins one build; users can point the program at another.
 
-**Frame rate is fixed at 30 fps.** Every filter chain that resets timestamps must
-also set `fps`, otherwise FFmpeg assumes 25 and drops frames.
+**Installer: NSIS, per user.** No administrator rights. No portable archive.
+
+**Shots are rendered separately**, then split into bodies and transitions and
+joined without re-encoding, so memory stays flat for long montages.
+
+**30 fps.** Every filter chain that resets timestamps must also set `fps`,
+otherwise FFmpeg assumes 25 and drops frames.
+
+**Command line and window are separate programs.** A windowed program has no
+console handles to hand to the processes it starts.
 
 ## Versioning
 
 The git tag is the version. Release with `uvx --from commitizen cz bump`, then
-push the tag; CI attaches the binaries to the release.
+push the tag; CI attaches the installer to the release.

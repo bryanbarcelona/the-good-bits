@@ -3,6 +3,7 @@
 use crate::ffmpeg::Tools;
 use crate::media::{Kind, Media};
 use anyhow::{Result, bail};
+use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 
 /// Analysis samples per second.
@@ -10,7 +11,7 @@ pub const RATE: f64 = 4.0;
 const W: usize = 160;
 const H: usize = 90;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Analysis {
     /// One score per sample, roughly 0 to 1. Empty for photos.
     pub scores: Vec<f32>,

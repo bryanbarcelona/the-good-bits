@@ -2,6 +2,7 @@
 
 use crate::ffmpeg::Tools;
 use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
@@ -9,16 +10,22 @@ use std::time::UNIX_EPOCH;
 
 const VIDEO_EXT: &[&str] = &["mp4", "mov", "m4v", "mkv", "avi", "mts", "webm", "3gp"];
 const PHOTO_EXT: &[&str] = &["jpg", "jpeg", "png", "webp", "bmp"];
-/// Recognised but unsupported, so they are reported rather than silently dropped.
-const UNSUPPORTED_EXT: &[&str] = &["heic", "heif"];
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// A file that will not be used, and why, in words a person can act on.
+#[derive(Clone, Debug, Serialize)]
+pub struct Skipped {
+    pub path: PathBuf,
+    pub reason: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Kind {
     Video,
     Photo,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Media {
     pub path: PathBuf,
     pub kind: Kind,
@@ -163,8 +170,28 @@ pub fn probe(tools: &Tools, path: &Path) -> Result<Media> {
     })
 }
 
-/// Media files in `folder` (including subfolders), plus notes on anything skipped.
-pub fn find_files(folder: &Path) -> Result<(Vec<PathBuf>, Vec<String>)> {
+fn unsupported_reason(ext: &str) -> String {
+    match ext {
+        "heic" | "heif" => {
+            "iPhone HEIC photo, which is not readable yet. Export it as JPEG.".into()
+        }
+        "" => "Not a video or photo (no file extension).".into(),
+        _ => format!("Not a supported video or photo type (.{ext})."),
+    }
+}
+
+pub fn is_media(path: &Path) -> bool {
+    let ext = extension(path);
+    VIDEO_EXT.contains(&ext.as_str()) || PHOTO_EXT.contains(&ext.as_str())
+}
+
+pub fn skip(path: PathBuf) -> Skipped {
+    let reason = unsupported_reason(&extension(&path));
+    Skipped { path, reason }
+}
+
+/// Media files in `folder` (including subfolders), plus everything left aside.
+pub fn find_files(folder: &Path) -> Result<(Vec<PathBuf>, Vec<Skipped>)> {
     let mut files = Vec::new();
     let mut skipped = Vec::new();
     let mut pending = vec![folder.to_path_buf()];
@@ -174,7 +201,7 @@ pub fn find_files(folder: &Path) -> Result<(Vec<PathBuf>, Vec<String>)> {
         for entry in entries.flatten() {
             let path = entry.path();
             let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') {
+            if name.starts_with('.') || matches!(name.as_str(), "Thumbs.db" | "desktop.ini") {
                 continue;
             }
             if entry.file_type().is_ok_and(|t| t.is_dir()) {
@@ -182,16 +209,13 @@ pub fn find_files(folder: &Path) -> Result<(Vec<PathBuf>, Vec<String>)> {
                 continue;
             }
             // Earlier results must not end up inside the next montage.
-            if name.starts_with("reelsmith-") {
+            if name.starts_with("goodbits-") {
                 continue;
             }
-            let ext = extension(&path);
-            if VIDEO_EXT.contains(&ext.as_str()) || PHOTO_EXT.contains(&ext.as_str()) {
+            if is_media(&path) {
                 files.push(path);
-            } else if UNSUPPORTED_EXT.contains(&ext.as_str()) {
-                skipped.push(format!(
-                    "{name}: HEIC photos are not supported yet, export as JPEG"
-                ));
+            } else {
+                skipped.push(skip(path));
             }
         }
     }
