@@ -29,6 +29,18 @@ const glow = (() => {
   let last = 0;
   let splashed = 0;
   const splashes = { count: 0, list: [] };
+  // Where the pointer is, and a light that trails after it.
+  const pointer = { x: 0, y: 0, seen: false };
+  const trail = { x: 0, y: 0, energy: 0 };
+  let dropped = 0;
+  window.addEventListener("pointermove", (e) => {
+    const x = e.clientX / window.innerWidth;
+    const y = e.clientY / window.innerHeight;
+    if (pointer.seen) trail.energy = Math.min(1, trail.energy + Math.hypot(x - pointer.x, y - pointer.y) * 3);
+    else Object.assign(trail, { x, y });
+    Object.assign(pointer, { x, y, seen: true });
+  });
+  document.documentElement.addEventListener("pointerleave", () => (pointer.seen = false));
 
   /** Routes a player through the analyser the first time it plays. */
   function listenTo(player) {
@@ -58,7 +70,7 @@ const glow = (() => {
       return Math.pow(sum / 6 / 255, 2);
     }
     const beat = (now / 1000 / tempo()) % 1;
-    return 0.16 * Math.exp(-5 * beat);
+    return 0.07 * Math.exp(-4 * beat);
   }
 
   function blob(x, y, radius, colour, alpha) {
@@ -89,8 +101,15 @@ const glow = (() => {
     paint.globalCompositeOperation = "lighter";
     const reach = Math.max(width, height);
     BLOBS.forEach(([colour, size, sx, sy, px, py]) => {
-      const x = width * (0.5 + 0.48 * Math.sin(phase * sx * 6 + px));
-      const y = height * (0.5 + 0.46 * Math.sin(phase * sy * 6 + py));
+      let x = width * (0.5 + 0.48 * Math.sin(phase * sx * 6 + px));
+      let y = height * (0.5 + 0.46 * Math.sin(phase * sy * 6 + py));
+      // Colours part around the pointer, like water around a hand.
+      const dx = x - trail.x * width;
+      const dy = y - trail.y * height;
+      const distance = Math.hypot(dx, dy) || 1;
+      const push = pointer.seen && !still.matches ? reach * 0.12 * Math.exp(-distance / (reach * 0.25)) : 0;
+      x += (dx / distance) * push;
+      y += (dy / distance) * push;
       blob(x, y, reach * size * (0.75 + level * 0.5), colour, 0.2 + level * 0.14);
     });
 
@@ -103,10 +122,23 @@ const glow = (() => {
       splashes.count += 1;
       splashes.list.push({ x: spot, y: edge, born: now, colour });
     }
+    if (pointer.seen && !still.matches) {
+      trail.x += (pointer.x - trail.x) * 0.2;
+      trail.y += (pointer.y - trail.y) * 0.2;
+      blob(trail.x * width, trail.y * height, reach * (0.09 + trail.energy * 0.08 + level * 0.05), "120,220,255", 0.3 + trail.energy * 0.35);
+      if (trail.energy > 0.25 && now - dropped > 90) {
+        dropped = now;
+        const [colour] = BLOBS[Math.floor(now / 900) % BLOBS.length];
+        splashes.list.push({ x: trail.x, y: trail.y, born: now, colour, size: 0.4, strength: trail.energy });
+      }
+    }
+    trail.energy *= 0.9;
+
     splashes.list = splashes.list.filter((s) => now - s.born < 1600);
     for (const s of splashes.list) {
       const age = (now - s.born) / 1600;
-      blob(s.x * width, s.y * height, reach * (0.06 + 0.26 * Math.sqrt(age)), s.colour, 0.5 * (1 - age) ** 2);
+      const radius = reach * (0.06 + 0.26 * Math.sqrt(age)) * (s.size ?? 1);
+      blob(s.x * width, s.y * height, radius, s.colour, 0.5 * (s.strength ?? 1) * (1 - age) ** 2);
     }
   }
 

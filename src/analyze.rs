@@ -15,6 +15,21 @@ const H: usize = 90;
 pub struct Analysis {
     /// One score per sample, roughly 0 to 1. Empty for photos.
     pub scores: Vec<f32>,
+    /// How much the picture changed at each sample, 0 to 1.
+    #[serde(default)]
+    pub motion: Vec<f32>,
+}
+
+/// A change between two samples that a person would see as movement.
+const MOVING: f32 = 0.015;
+
+impl Analysis {
+    /// Whether the picture keeps moving from start to end, as in a time-lapse,
+    /// a ride or a slow pan.
+    pub fn keeps_moving(&self) -> bool {
+        let moving = self.motion.iter().skip(1).filter(|&&m| m > MOVING).count();
+        self.motion.len() > 1 && moving * 5 >= (self.motion.len() - 1) * 4
+    }
 }
 
 fn sharpness(frame: &[u8]) -> f32 {
@@ -49,7 +64,7 @@ fn normalise(values: &mut [f32]) {
 }
 
 /// Combines sharpness, movement, exposure and loudness into one score per frame.
-fn score(frames: &[&[u8]], loudness: &[f32]) -> Vec<f32> {
+fn score(frames: &[&[u8]], motion: &[f32], loudness: &[f32]) -> Vec<f32> {
     let mut sharp: Vec<f32> = frames.iter().map(|f| sharpness(f)).collect();
     normalise(&mut sharp);
     let mut loud: Vec<f32> = (0..frames.len())
@@ -60,15 +75,7 @@ fn score(frames: &[&[u8]], loudness: &[f32]) -> Vec<f32> {
     (0..frames.len())
         .map(|i| {
             let f = frames[i];
-            let motion = if i == 0 {
-                0.0
-            } else {
-                mean(
-                    f.iter()
-                        .zip(frames[i - 1])
-                        .map(|(a, b)| f32::from(a.abs_diff(*b))),
-                ) / 255.0
-            };
+            let motion = motion[i];
             // Some movement is interesting; violent shake and whip pans are not.
             let movement = if motion < 0.08 {
                 motion / 0.08
@@ -78,6 +85,19 @@ fn score(frames: &[&[u8]], loudness: &[f32]) -> Vec<f32> {
             let bright = mean(f.iter().map(|&p| f32::from(p))) / 255.0;
             let exposure = (1.0 - (bright - 0.5).abs() * 2.0).max(0.0);
             0.35 * sharp[i] + 0.25 * movement + 0.25 * exposure + 0.15 * loud[i]
+        })
+        .collect()
+}
+
+/// The average difference of each frame from the one before it.
+fn movement(frames: &[&[u8]]) -> Vec<f32> {
+    (0..frames.len())
+        .map(|i| {
+            if i == 0 {
+                return 0.0;
+            }
+            let pairs = frames[i].iter().zip(frames[i - 1]);
+            mean(pairs.map(|(a, b)| f32::from(a.abs_diff(*b)))) / 255.0
         })
         .collect()
 }
@@ -126,8 +146,10 @@ pub fn analyze(tools: &Tools, media: &Media) -> Result<Analysis> {
     } else {
         Vec::new()
     };
+    let motion = movement(&frames);
     Ok(Analysis {
-        scores: score(&frames, &loud),
+        scores: score(&frames, &motion, &loud),
+        motion,
     })
 }
 

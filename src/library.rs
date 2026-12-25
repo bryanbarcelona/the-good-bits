@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::UNIX_EPOCH;
 
 /// Raise when the analysis changes, so old cache entries are not reused.
-const CACHE_FORMAT: u32 = 2;
+const CACHE_FORMAT: u32 = 3;
 
 pub struct Import {
     /// Usable files, in capture order.
@@ -55,13 +55,17 @@ fn load_one(tools: &Tools, path: &Path, cache: Option<&Path>) -> Result<Item> {
     Ok(Item::new(cached.media, cached.analysis))
 }
 
+/// Told about each finished file: how many of how many, which one, and what was
+/// read from it if it could be used.
+pub type Progress<'a> = &'a (dyn Fn(usize, usize, &Path, Option<&Item>) + Sync);
+
 /// Expands folders into files and analyzes them on several threads.
 pub fn import(
     tools: &Tools,
     paths: &[PathBuf],
     cache: Option<&Path>,
     cancel: &AtomicBool,
-    progress: &(dyn Fn(usize, usize, &str) + Sync),
+    progress: Progress,
 ) -> Result<Import> {
     let mut files = Vec::new();
     let mut skipped = Vec::new();
@@ -92,11 +96,11 @@ pub fn import(
                     let i = next.fetch_add(1, Ordering::SeqCst);
                     let Some(path) = files.get(i) else { break };
                     let result = load_one(tools, path, cache);
+                    let n = done.fetch_add(1, Ordering::SeqCst) + 1;
+                    progress(n, total, path, result.as_ref().ok());
                     if let Ok(mut all) = results.lock() {
                         all.push((i, result));
                     }
-                    let name = path.file_name().unwrap_or_default().to_string_lossy();
-                    progress(done.fetch_add(1, Ordering::SeqCst) + 1, total, &name);
                 }
             });
         }

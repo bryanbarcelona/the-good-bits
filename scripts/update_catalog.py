@@ -18,6 +18,7 @@ from pathlib import Path
 AGENT = {"User-Agent": "the-good-bits"}
 SCOTT = "https://www.scottbuckley.com.au/library/wp-json/wp/v2/"
 KEVIN = "https://incompetech.com/music/royalty-free/"
+JASON = "https://audionautix.com/"
 OUTPUT = Path(__file__).resolve().parent.parent / "src" / "catalog.json"
 
 # First match wins the order; a track may carry several moods.
@@ -165,8 +166,73 @@ def kevin_macleod() -> list[dict]:
     return tracks
 
 
+# Audionautix genres that are mostly played on real strings.
+STRINGS = {"acoustic", "folk", "country", "bluegrass"}
+# Audionautix mood words, in this program's terms.
+JASON_MOODS = {
+    "Happy": {"happy", "bright", "bouncy"},
+    "Calm": {"calming", "relaxing", "soothing", "meditative"},
+    "Uplifting": {"uplifting", "inspirational", "inspiring"},
+    "Energetic": {"driving", "action", "aggressive", "intense"},
+    "Cinematic": {"epic", "dramatic"},
+    "Groovy": {"grooving", "funky"},
+    "Dark": {"dark", "eerie", "somber", "suspenseful"},
+}
+
+
+def jason_genre(page: str, genre: str) -> list[dict]:
+    """The instrumental tracks listed on one genre page."""
+    found = []
+    for block in re.split(r"<h3[^>]*>", page)[1:]:
+        heading, _, body = block.partition("</h3>")
+        link = re.search(r'href="(/Music/[^"]+\.mp3)"', body, re.IGNORECASE)
+        words = text(body).lower()
+        if not link or re.search(r"\bvocals?\b", words):
+            continue
+        title = text(heading)
+        length = re.search(r"\((\d*:\d\d)\)", title)
+        seconds = clock(length.group(1)) if length else 0
+        title = re.sub(r"\s*\([^)]*\)\s*$", "", title)
+        # Stings and very long beds are no use under a montage.
+        if length and not 60 <= seconds <= 420:
+            continue
+        labels = words.partition("mood:")[2].partition("listen")[0]
+        said = set(re.findall(r"[a-z]+", labels))
+        moods_found = [mood for mood, names in JASON_MOODS.items() if said & names]
+        if genre in STRINGS:
+            moods_found.insert(0, "Acoustic")
+        if TRAVEL.search(title):
+            moods_found.insert(0, "Travel")
+        if not moods_found:
+            continue
+        path = urllib.parse.quote(urllib.parse.unquote(html.unescape(link.group(1))))
+        found.append(
+            {
+                "title": title,
+                "artist": "Jason Shaw",
+                "url": JASON + path.lstrip("/"),
+                "seconds": seconds,
+                "moods": moods_found[:4],
+            }
+        )
+    return found
+
+
+def jason_shaw() -> list[dict]:
+    home = read(JASON).decode("utf-8", "replace")
+    genres = sorted({g.lower() for g in re.findall(r"/free-music/([A-Za-z][A-Za-z %-]*)", home)})
+    genres = sorted(set(genres) | STRINGS)
+    tracks = []
+    for genre in genres:
+        # The site asks robots to wait three seconds between pages.
+        time.sleep(3)
+        page = read(f"{JASON}free-music/{urllib.parse.quote(genre)}").decode("utf-8", "replace")
+        tracks += jason_genre(page, genre)
+    return tracks
+
+
 def main() -> None:
-    tracks = scott_buckley() + kevin_macleod()
+    tracks = scott_buckley() + kevin_macleod() + jason_shaw()
     seen: set[str] = set()
     unique = []
     for track in sorted(tracks, key=lambda t: (t["title"].lower(), t["artist"])):

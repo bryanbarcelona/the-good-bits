@@ -217,6 +217,7 @@ struct Candidate {
     /// Which of the best windows of its clips to use (0 is the best).
     take: usize,
     favorite: bool,
+    showpiece: bool,
     score: f32,
 }
 
@@ -263,9 +264,21 @@ fn window_score(item: &Item, take: usize, length: f64) -> Option<(f64, f32)> {
         .copied()
 }
 
-/// How long a moment deserves: more for a long run of good footage, less for
-/// dull or very short clips.
+/// No shot chosen automatically is shorter than this, unless its clip is.
+const SHORTEST: f64 = 1.4;
+/// How much of a time-lapse is shown, at the least, when the clip has it.
+const SHOWPIECE: f64 = 6.0;
+
+/// A silent clip that never stops moving was almost certainly made to be watched
+/// through: phones record time-lapses without sound.
+fn showpiece(item: &Item) -> bool {
+    item.media.kind == Kind::Video && !item.media.has_audio && item.analysis.keeps_moving()
+}
+
+/// How long a moment deserves: more for a long run of good footage, a long clip
+/// or a time-lapse, less for dull or very short clips.
 fn natural_length(item: &Item, base: f64, typical: f32) -> f64 {
+    let base = base.max(SHORTEST);
     if item.media.kind == Kind::Photo {
         return base;
     }
@@ -273,12 +286,17 @@ fn natural_length(item: &Item, base: f64, typical: f32) -> f64 {
     if usable < base {
         return usable;
     }
-    let (_, stretch, score) = good_stretch(&item.analysis.scores, usable, base, base * 3.0);
-    if score < typical * 0.7 {
-        base * 0.6
-    } else {
-        stretch.max(base)
+    if showpiece(item) {
+        return usable.min((base * 3.0).max(SHOWPIECE));
     }
+    let most = (base * 3.0).max(4.0);
+    let (_, stretch, score) = good_stretch(&item.analysis.scores, usable, base, most);
+    if score < typical * 0.7 {
+        return (base * 0.7).max(SHORTEST);
+    }
+    // Someone who kept filming meant to: a long clip gets a little more.
+    let lingering = base * (1.0 + 0.2 * (usable / 8.0).log2().clamp(0.0, 3.0));
+    stretch.max(lingering).min(usable)
 }
 
 /// Clips shorter than this are almost always an accidental press of the button.
@@ -332,7 +350,13 @@ pub fn build(
         if favorite {
             length = length.max(base * 2.0);
         }
-        let length = whole_beats(length);
+        let mut length = whole_beats(length);
+        let shortest = items_of
+            .iter()
+            .all(|&i| usable[i].media.kind == Kind::Photo || usable[i].media.duration >= SHORTEST);
+        if shortest && length < SHORTEST {
+            length = (SHORTEST / beat.period).ceil() * beat.period;
+        }
         let mut score = 0.0;
         for &i in items_of {
             score += window_score(&usable[i], take, length)?.1;
@@ -342,17 +366,21 @@ pub fn build(
             length,
             take,
             favorite,
+            showpiece: items_of.iter().any(|&i| showpiece(&usable[i])),
             score: score / items_of.len() as f32,
         })
     };
     let mut chosen: Vec<Candidate> = groups.iter().filter_map(|g| make(g, 0)).collect();
     let total = |c: &[Candidate]| c.iter().map(|c| c.length).sum::<f64>();
-    let standard = |favorite: bool| whole_beats(if favorite { base * 2.0 } else { base });
+    let standard = |longer: bool| {
+        let secs = if longer { base * 2.0 } else { base };
+        (secs.max(SHORTEST) / beat.period).ceil() * beat.period
+    };
 
     // Too long: first cut the long shots back to the style's pace.
     if total(&chosen) > wanted {
         for c in &mut chosen {
-            c.length = c.length.min(standard(c.favorite));
+            c.length = c.length.min(standard(c.favorite || c.showpiece));
         }
     }
 
@@ -461,6 +489,7 @@ mod tests {
             },
             Analysis {
                 scores: vec![0.5; (secs * 4.0) as usize],
+                motion: Vec::new(),
             },
         )
     }
@@ -517,6 +546,25 @@ mod tests {
         assert_eq!(timeline.shots.len(), 2);
         assert!(timeline.shots[0].beats > timeline.shots[1].beats);
         assert_eq!(left_out[0].reason, "Shorter than a second");
+    }
+
+    #[test]
+    fn a_time_lapse_is_watched_and_nothing_flashes_past() {
+        let energetic = THEMES.iter().find(|t| t.name == "energetic").unwrap();
+        let mut lapse = item(false, 12.0);
+        lapse.analysis.motion = vec![0.1; 48];
+        let mut dull = item(false, 5.0);
+        dull.analysis.scores.fill(0.1);
+        let items = [lapse, item(false, 5.0), dull, item(false, 5.0)];
+        let beat = Beat::silent();
+        let (timeline, _) = build(&items, energetic, &beat, None, false).unwrap();
+        let secs: Vec<f64> = timeline
+            .shots
+            .iter()
+            .map(|s| f64::from(s.beats) * beat.period)
+            .collect();
+        assert!(secs[0] >= 5.9, "{secs:?}");
+        assert!(secs.iter().all(|&s| s >= SHORTEST), "{secs:?}");
     }
 
     #[test]

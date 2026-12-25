@@ -6,8 +6,8 @@ then lets you fine-tune it on a timeline. It runs entirely on your computer.
 ## What it does
 
 - Picks the best moment of each clip (sharpness, movement, exposure, loudness).
-- Cuts on the beat of your own music, or of 1,370 stock tracks by Scott Buckley
-  and Kevin MacLeod (CC BY 4.0), with the credit filled in for you.
+- Cuts on the beat of your own music, or of 1,700 stock tracks by Scott Buckley,
+  Kevin MacLeod and Jason Shaw (CC BY 4.0), with the credit filled in for you.
 - Nine styles: clean, minimal, modern, happy, dark, vintage, cinematic,
   energetic, mono.
 - Timeline: reorder, lengthen, swap clips, choose the moment, set transitions,

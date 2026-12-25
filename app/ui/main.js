@@ -91,6 +91,7 @@ async function job(text, cancellable, work) {
   if (state.busy) return;
   $("toast").hidden = true;
   setBusy(text, cancellable);
+  $("busy-found").replaceChildren();
   try {
     await work();
   } catch (error) {
@@ -110,6 +111,7 @@ function request() {
     titleLow: state.titlePlace === "low",
     titleScale: Number($("title-size").value),
     length: $("limit").checked ? Number($("length").value) : null,
+    pastMusic: $("past-music").checked,
     aspect: state.aspect,
     size: state.size,
     clipVolume: Number($("volume").value),
@@ -395,7 +397,7 @@ function renderInspector() {
       : "",
     el("div", { className: "field" }, el("span", {}, "Length"), el("button", { className: "icon", onclick: () => length(-1) }, "−"), el("span", {}, `${shot.beats} beats · ${seconds(shot).toFixed(1)} s`), el("button", { className: "icon", onclick: () => length(1) }, "+")),
     el("div", { className: "field" }, el("span", {}, "Then"), transition),
-    el("div", { className: "field" }, el("span", {}, "Caption"), el("input", { type: "text", value: shot.caption ?? "", maxLength: 80, placeholder: "none", onchange: (e) => change((shots) => (shots[index].caption = e.target.value.trim() || null)) })),
+    el("div", { className: "field" }, el("span", {}, "Caption"), el("input", { type: "text", value: shot.caption ?? "", maxLength: 80, placeholder: "none", onchange: (e) => editCaption(index, e.target.value.trim()) })),
     el(
       "div",
       { className: "row" },
@@ -419,26 +421,55 @@ function clipDates() {
 /** Clips that go into the video, in the order they were taken. */
 const chosenClips = () => [...state.clips.values()].filter((c) => !state.excluded.has(c.id)).sort((a, b) => a.taken - b.taken || a.id - b.id);
 
-/** The cities visited, in order, without repeats. */
+/** A place as the person wants it written; empty once they have removed it. */
+const placeName = (place) => (place ? (state.timeline?.placeNames?.[place] ?? place) : "");
+
+/** The cities in the video, in order, without repeats. */
 function tripPlaces() {
-  return [...new Set(chosenClips().map((c) => c.place).filter(Boolean))];
+  const ids = state.timeline
+    ? state.timeline.shots.flatMap((s) => s.sources.map((x) => x.item))
+    : chosenClips().map((c) => c.id);
+  return [...new Set(ids.map((id) => placeName(state.clips.get(id)?.place)).filter(Boolean))];
 }
 
 /** What the second title line says unless the person writes their own. */
 function suggestedSubtitle() {
   const places = $("places").checked ? tripPlaces() : [];
-  const where = places.length > 4 ? `${places.slice(0, 4).join(" · ")} …` : places.join(" · ");
-  return [where, clipDates()].filter(Boolean).join(" — ");
+  return [places.join(" · "), clipDates()].filter(Boolean).join(" — ");
+}
+
+/** The captions that name each new place: one per shot, mostly empty. */
+function placeLabels(shots) {
+  let last = "";
+  return shots.map((shot) => {
+    const name = placeName(state.clips.get(shot.sources[0].item)?.place);
+    if (!name || name === last) return null;
+    last = name;
+    return name;
+  });
 }
 
 /** Labels the first shot of each new place, or removes those labels. */
 function labelPlaces(shots) {
-  let last = null;
-  for (const shot of shots) {
-    const place = state.clips.get(shot.sources[0].item)?.place;
-    shot.caption = $("places").checked && place && place !== last ? place : null;
-    last = place ?? last;
-  }
+  const labels = placeLabels(shots);
+  shots.forEach((shot, i) => (shot.caption = $("places").checked ? labels[i] : null));
+}
+
+/** Rewriting or removing a place name applies to that place everywhere. */
+function editCaption(index, value) {
+  change((shots) => {
+    const place = state.clips.get(shots[index].sources[0].item)?.place;
+    const old = shots[index].caption;
+    if ($("places").checked && old && old === placeName(place)) {
+      const before = placeLabels(shots);
+      state.timeline.placeNames = { ...state.timeline.placeNames, [place]: value };
+      const after = placeLabels(shots);
+      shots.forEach((s, i) => {
+        if (s.caption === before[i]) s.caption = after[i];
+      });
+    }
+    shots[index].caption = value || null;
+  });
 }
 
 function renderPlaces() {
@@ -471,9 +502,9 @@ function renderChrome() {
   $("refit-box").hidden = !(
     tempo && state.timeline && (Math.abs(tempo.period - state.timeline.period) > 0.001 || Math.abs(tempo.offset - state.timeline.offset) > 0.02)
   );
-  const dates = suggestedSubtitle();
-  if (!state.datesTouched) $("subtitle").value = dates.slice(0, 80);
-  $("use-dates").hidden = !dates || $("subtitle").value === dates.slice(0, 80);
+  const dates = suggestedSubtitle().slice(0, 200);
+  if (!state.datesTouched) $("subtitle").value = dates;
+  $("use-dates").hidden = !dates || $("subtitle").value === dates;
   $("text-options").hidden = !$("title").value && !$("subtitle").value;
 }
 
@@ -524,7 +555,7 @@ function makeEdit() {
     });
     if (state.timeline) state.undo.push(JSON.stringify(state.timeline));
     state.redo = [];
-    state.timeline = edit.timeline;
+    state.timeline = { ...edit.timeline, placeNames: state.timeline?.placeNames };
     labelPlaces(state.timeline.shots);
     state.unused = edit.unused;
     state.musicSeconds = edit.music_seconds;
@@ -539,6 +570,8 @@ function showMusic(path, title, credit) {
   state.musicTitle = title;
   $("music-row").hidden = !path;
   $("credit-box").hidden = !path;
+  $("past-row").hidden = !path;
+  $("past-hint").hidden = !path || !$("past-music").checked;
   $("music-name").textContent = title;
   $("credit").value = credit;
   const listen = $("listen");
@@ -619,8 +652,15 @@ async function listenTo(track) {
   const playing = state.listening === track.id;
   stopListening();
   if (playing) return renderTracks();
+  // Some sites only serve whole downloads, so those are fetched before playing.
+  if (!track.path && !track.stream && !(await fetchTrack(track))) return;
   state.listening = track.id;
   const player = $(track.path ? "listen" : "stream");
+  state.sampling = player;
+  $("now").hidden = false;
+  $("now-title").textContent = `${track.title} · ${track.artist}`;
+  $("seek").value = 0;
+  $("now-time").textContent = "";
   player.src = track.path ? tauri.core.convertFileSrc(track.path) : track.url;
   await player.play().catch((error) => {
     // Stopping a track before it starts is not a failure.
@@ -629,8 +669,17 @@ async function listenTo(track) {
   renderTracks();
 }
 
+function showPosition() {
+  const player = state.sampling;
+  $("now-play").textContent = player.paused ? "▶" : "❚❚";
+  if (!Number.isFinite(player.duration) || !player.duration) return;
+  if (!state.seeking) $("seek").value = Math.round((player.currentTime / player.duration) * 1000);
+  $("now-time").textContent = `${clock(Math.floor(player.currentTime))} / ${clock(player.duration)}`;
+}
+
 function stopListening() {
   state.listening = null;
+  $("now").hidden = true;
   $("listen").pause();
   $("stream").pause();
 }
@@ -791,6 +840,19 @@ async function start() {
   $("music-clear").onclick = () => setMusic(null);
   $("stock-open").onclick = openLibrary;
   $("library-close").onclick = closeLibrary;
+  for (const player of [$("listen"), $("stream")]) {
+    for (const event of ["timeupdate", "play", "pause", "durationchange"]) {
+      player.addEventListener(event, () => player === state.sampling && state.listening && showPosition());
+    }
+  }
+  $("now-play").onclick = () => (state.sampling.paused ? state.sampling.play().catch(showError) : state.sampling.pause());
+  $("seek").oninput = () => (state.seeking = true);
+  $("seek").onchange = () => {
+    state.seeking = false;
+    const player = state.sampling;
+    if (Number.isFinite(player.duration)) player.currentTime = (Number($("seek").value) / 1000) * player.duration;
+  };
+  $("past-music").onchange = (e) => ($("past-hint").hidden = !e.target.checked);
   $("track-search").oninput = () => {
     state.shown = 60;
     renderTracks();
@@ -878,6 +940,11 @@ async function start() {
   await tauri.event.listen("progress", ({ payload }) => {
     $("busy-text").textContent = payload.text;
     $("busy-bar").style.width = `${Math.round(payload.fraction * 100)}%`;
+  });
+  await tauri.event.listen("found", ({ payload }) => {
+    const box = $("busy-found");
+    box.append(el("figure", {}, el("img", { src: payload.thumb, alt: "" }), el("figcaption", {}, payload.name)));
+    while (box.children.length > 8) box.firstChild.remove();
   });
   await tauri.event.listen("tauri://drag-drop", ({ payload }) => importPaths(payload.paths));
 

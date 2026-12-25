@@ -4,6 +4,7 @@
 
 use base64::Engine;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -70,6 +71,12 @@ struct Clip {
     thumb: Option<String>,
 }
 
+#[derive(Serialize, Clone)]
+struct Found {
+    name: String,
+    thumb: String,
+}
+
 #[derive(Serialize)]
 struct Aside {
     name: String,
@@ -93,6 +100,7 @@ struct Request {
     title_low: bool,
     title_scale: f32,
     length: Option<f64>,
+    past_music: bool,
     aspect: String,
     size: u32,
     clip_volume: f32,
@@ -106,11 +114,12 @@ impl Request {
             theme: themes::by_name(&self.theme).ok_or("unknown style")?,
             music: self.music.clone(),
             title: self.title.chars().take(80).collect(),
-            subtitle: self.subtitle.chars().take(120).collect(),
+            subtitle: self.subtitle.chars().take(240).collect(),
             title_low: self.title_low,
             title_scale: self.title_scale,
             cache: None,
             target_secs: self.length,
+            past_music: self.past_music,
             aspect: match self.aspect.as_str() {
                 "tall" => Aspect::Tall,
                 "square" => Aspect::Square,
@@ -236,11 +245,19 @@ fn aside(skipped: Skipped) -> Aside {
     }
 }
 
-fn clip(tools: &Tools, id: usize, item: &Item) -> Clip {
+/// A small picture of the clip's best moment.
+fn thumb(tools: &Tools, item: &Item) -> Option<String> {
     let media = &item.media;
     let at = analyze::best_windows(&item.analysis.scores, media.duration, 2.0, 1)
         .first()
         .map_or(0.0, |w| w.0);
+    render::thumbnail(tools, media, at, 240, 240)
+        .ok()
+        .map(|j| data_url(&j))
+}
+
+fn clip(id: usize, item: &Item, thumb: Option<String>) -> Clip {
+    let media = &item.media;
     Clip {
         id,
         name: media.name(),
@@ -249,9 +266,7 @@ fn clip(tools: &Tools, id: usize, item: &Item) -> Clip {
         duration: media.duration,
         taken: media.taken,
         place: media.location.and_then(places::city),
-        thumb: render::thumbnail(tools, media, at, 240, 240)
-            .ok()
-            .map(|j| data_url(&j)),
+        thumb,
     }
 }
 
@@ -267,12 +282,25 @@ async fn import_paths(
         shared.cancel.store(false, Ordering::SeqCst);
         let cache = app.path().app_cache_dir().ok().map(|d| d.join("analysis"));
         report(&app, 0.0, "Looking for clips");
+        let thumbs = Mutex::new(HashMap::new());
         let found = library::import(
             &tools,
             &paths,
             cache.as_deref(),
             &shared.cancel,
-            &|n, total, name| {
+            &|n, total, path, item| {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                if let Some(thumb) = item.and_then(|item| thumb(&tools, item)) {
+                    let found = Found {
+                        name: name.to_string(),
+                        thumb: thumb.clone(),
+                    };
+                    // The window may be closing; the picture is only for show.
+                    let _ = app.emit("found", found);
+                    if let Ok(mut all) = thumbs.lock() {
+                        all.insert(path.to_path_buf(), thumb);
+                    }
+                }
                 report(
                     &app,
                     n as f32 / total.max(1) as f32,
@@ -297,9 +325,12 @@ async fn import_paths(
             }
             added
         };
-        report(&app, 1.0, "Making thumbnails");
+        let mut thumbs = thumbs.into_inner().unwrap_or_default();
         Ok(Imported {
-            clips: added.iter().map(|(id, i)| clip(&tools, *id, i)).collect(),
+            clips: added
+                .iter()
+                .map(|(id, i)| clip(*id, i, thumbs.remove(&i.media.path)))
+                .collect(),
             skipped: found.skipped.into_iter().map(aside).collect(),
         })
     })

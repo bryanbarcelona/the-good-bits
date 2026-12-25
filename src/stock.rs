@@ -41,6 +41,11 @@ impl Track {
                 "'{title}' by Scott Buckley - released under CC-BY 4.0. \
                  www.scottbuckley.com.au (edited to fit)"
             )
+        } else if self.artist == "Jason Shaw" {
+            format!(
+                "\"{title}\" by Jason Shaw (audionautix.com). Licensed under Creative Commons: \
+                 By Attribution 4.0 http://creativecommons.org/licenses/by/4.0/ (edited to fit)"
+            )
         } else {
             format!(
                 "\"{title}\" {} (incompetech.com) Licensed under Creative Commons: \
@@ -64,6 +69,8 @@ pub struct Listing {
     #[serde(flatten)]
     pub track: &'static Track,
     pub credit: String,
+    /// Whether the composer's site lets a player outside it stream the track.
+    pub stream: bool,
     /// Where the downloaded file is, if it has been fetched.
     pub path: Option<PathBuf>,
 }
@@ -74,6 +81,7 @@ pub fn listing(dir: &Path) -> Vec<Listing> {
         .map(|track| Listing {
             track,
             credit: track.credit(),
+            stream: track.artist != "Jason Shaw",
             path: Some(track.path(dir)).filter(|p| p.is_file()),
         })
         .collect()

@@ -73,7 +73,7 @@ fn make(args: Make) -> Result<()> {
         std::slice::from_ref(&args.folder),
         None,
         &cancel,
-        &|n, total, name| eprintln!("Looking at {n}/{total}: {name}"),
+        &|n, total, path, _| eprintln!("Looking at {n}/{total}: {}", path.display()),
     )?;
     for note in &found.skipped {
         eprintln!("Skipped {}: {}", note.path.display(), note.reason);
@@ -89,6 +89,7 @@ fn make(args: Make) -> Result<()> {
         music: args.music,
         title: args.title,
         target_secs: args.duration,
+        past_music: false,
         aspect: match args.aspect {
             AspectArg::Wide => Aspect::Wide,
             AspectArg::Tall => Aspect::Tall,

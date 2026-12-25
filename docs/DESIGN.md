@@ -45,11 +45,24 @@ not every composer allows the files to be handed on by themselves, so each is
 downloaded from the composer's site on first use. The catalog holds metadata only
 (`uv run scripts/update_catalog.py` rebuilds it). Exports get a `.credits.txt`,
 a metadata comment and, by default, an on-screen credit on the last shot.
+Audionautix refuses playback from outside its own pages, so its tracks are
+downloaded before they play; that refusal is respected rather than worked
+around.
 
 **Shot lengths follow the footage.** A clip stays on screen while it remains
-nearly as good as its best moment (up to three times the style's pace), dull
-clips get less, and clips under a second are left out. A length limit first cuts
-long shots back to the pace, then drops the weakest.
+nearly as good as its best moment, long clips get a little more, dull ones less,
+and no automatic shot is shorter than 1.4 s unless its clip is. A silent clip
+that never stops moving is taken for a time-lapse and shown for at least 6 s.
+Clips under a second are left out. A length limit first cuts long shots back to
+the style's pace and then drops the weakest. The video stops with the music
+unless the person lets it run past.
+
+**Place names are edited once.** Renaming or removing the caption that names a
+place changes that place everywhere, including the second title line. The edit
+is kept with the timeline, so undo covers it.
+
+**Background layers add up.** A slow idle drift, the pointer and the bass of
+whatever plays all act at once; none switches another off.
 
 **Preview parts are cached.** Each rendered piece is named after everything that
 goes into it, so changing the music (cuts stay where they are) or one shot

@@ -46,9 +46,15 @@ fn generate(tools: &Tools, source: &str, extra: &[&str], out: &Path) {
 
 fn load(tools: &Tools, folder: &Path) -> Vec<Item> {
     let cancel = AtomicBool::new(false);
-    library::import(tools, &[folder.to_path_buf()], None, &cancel, &|_, _, _| {})
-        .expect("test step failed")
-        .items
+    library::import(
+        tools,
+        &[folder.to_path_buf()],
+        None,
+        &cancel,
+        &|_, _, _, _| {},
+    )
+    .expect("test step failed")
+    .items
 }
 
 fn frames(tools: &Tools, file: &Path) -> u64 {
@@ -97,6 +103,7 @@ fn renders_the_expected_number_of_frames() {
         music: Some(music),
         title: "Test: 100% 'quoted'".into(),
         target_secs: None,
+        past_music: false,
         aspect: Aspect::Wide,
         size: 240,
         clip_volume: 0.5,
@@ -163,6 +170,7 @@ fn refuses_to_overwrite_a_source_and_honours_cancel() {
         music: None,
         title: String::new(),
         target_secs: None,
+        past_music: false,
         aspect: Aspect::Square,
         size: 240,
         clip_volume: 0.0,
@@ -204,7 +212,7 @@ fn reports_every_file_it_leaves_out_and_reuses_the_cache() {
             std::slice::from_ref(&dir.0),
             Some(&cache),
             &cancel,
-            &|_, _, _| {},
+            &|_, _, _, _| {},
         )
         .expect("test step failed");
         assert_eq!(found.items.len(), 1);
@@ -236,6 +244,7 @@ fn an_edited_timeline_renders_to_its_own_length() {
         music: None,
         title: String::new(),
         target_secs: None,
+        past_music: false,
         aspect: Aspect::Square,
         size: 240,
         clip_volume: 0.0,

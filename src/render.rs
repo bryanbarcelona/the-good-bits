@@ -39,6 +39,8 @@ pub struct Settings {
     /// Folder that keeps rendered parts, so an unchanged shot is not rendered twice.
     pub cache: Option<PathBuf>,
     pub target_secs: Option<f64>,
+    /// Keep going after the music ends, rather than leaving clips out.
+    pub past_music: bool,
     pub aspect: Aspect,
     /// Length of the shorter side in pixels, e.g. 1080.
     pub size: u32,
@@ -214,6 +216,14 @@ pub fn thumbnail(
 }
 
 /// Breaks text between words so no line is longer than `width`, where possible.
+/// The second title line, broken up so that a long trip stays readable.
+fn subtitle_lines(text: &str) -> Vec<String> {
+    if text.trim().is_empty() {
+        return Vec::new();
+    }
+    wrap(text.trim(), 48).lines().map(String::from).collect()
+}
+
 fn wrap(text: &str, width: usize) -> String {
     let mut out = String::new();
     let mut length = 0;
@@ -396,25 +406,25 @@ impl Job<'_> {
                 (size as u32).min(w * 3 / 2 / chars).max(8)
             };
             let size = size_for(&self.settings.title, w.min(h) / 9);
-            let small = size_for(&self.settings.subtitle, w.min(h) / 20);
+            let lines = subtitle_lines(&self.settings.subtitle);
+            let longest = lines.iter().max_by_key(|l| l.chars().count());
+            let small = size_for(longest.map_or("", String::as_str), w.min(h) / 20);
+            let below = small * 4 / 3 * (lines.len() as u32).saturating_sub(1);
             let end = (seconds - 0.2).max(0.5);
             let top = if self.settings.title_low {
-                h * 7 / 10
+                (h * 7 / 10).saturating_sub(below)
             } else {
-                (h / 2).saturating_sub((size + small) * 2 / 3)
+                (h / 2).saturating_sub((size + small) * 2 / 3 + below / 2)
             };
-            for (text, file, size, y) in [
-                (&self.settings.title, "title.txt", size, top),
-                (
-                    &self.settings.subtitle,
-                    "subtitle.txt",
-                    small,
-                    top + size * 5 / 4,
-                ),
-            ] {
-                if text.trim().is_empty() {
-                    continue;
-                }
+            let mut texts = vec![(String::from("title.txt"), size, top)];
+            if self.settings.title.trim().is_empty() {
+                texts.clear();
+            }
+            for n in 0..lines.len() as u32 {
+                let y = top + size * 5 / 4 + n * (small * 4 / 3);
+                texts.push((format!("subtitle{n}.txt"), small, y));
+            }
+            for (file, size, y) in texts {
                 finish.push_str(&format!(
                     ",drawtext=fontfile=font.ttf:textfile={file}:expansion=none:\
                      fontsize={size}:fontcolor={}:shadowcolor=black@0.6:shadowx=3:shadowy=3:\
@@ -706,10 +716,14 @@ pub fn auto_edit(
     settings: &Settings,
     beat: &Beat,
 ) -> Result<(Timeline, Vec<plan::LeftOut>)> {
+    let mut beat = *beat;
+    if settings.past_music {
+        beat.duration = f64::INFINITY;
+    }
     let (mut timeline, left_out) = plan::build(
         items,
         settings.theme,
-        beat,
+        &beat,
         settings.target_secs,
         settings.aspect == Aspect::Tall,
     )?;
@@ -782,7 +796,9 @@ pub fn render_timeline(
             settings.title.clone()
         };
         std::fs::write(work.0.join("title.txt"), text.trim())?;
-        std::fs::write(work.0.join("subtitle.txt"), settings.subtitle.trim())?;
+        for (n, line) in subtitle_lines(&settings.subtitle).iter().enumerate() {
+            std::fs::write(work.0.join(format!("subtitle{n}.txt")), line)?;
+        }
         title_font = true;
     }
     let mut credit_font = false;
