@@ -1,0 +1,11 @@
+//! Montage maker. Every call into FFmpeg goes through [`ffmpeg::Tools`].
+
+pub mod analyze;
+pub mod ffmpeg;
+pub mod media;
+pub mod music;
+pub mod plan;
+pub mod render;
+pub mod themes;
+
+pub const VERSION: &str = env!("REELSMITH_VERSION");

@@ -1,0 +1,42 @@
+name: Release
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            asset: reelsmith-windows-x86_64.exe
+            binary: reelsmith.exe
+          - os: ubuntu-latest
+            asset: reelsmith-linux-x86_64
+            binary: reelsmith
+          - os: macos-latest
+            asset: reelsmith-macos-arm64
+            binary: reelsmith
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libgl1-mesa-dev
+      - run: cargo build --release --locked
+      - run: cp "target/release/${{ matrix.binary }}" "${{ matrix.asset }}"
+        shell: bash
+      - run: gh release create "$GITHUB_REF_NAME" --generate-notes || true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: gh release upload "$GITHUB_REF_NAME" "${{ matrix.asset }}" --clobber
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}

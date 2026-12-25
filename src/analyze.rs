@@ -1,0 +1,184 @@
+//! Scoring every moment of a clip so the best part can be cut out.
+
+use crate::ffmpeg::Tools;
+use crate::media::{Kind, Media};
+use anyhow::{Result, bail};
+use std::ffi::OsString;
+
+/// Analysis samples per second.
+pub const RATE: f64 = 4.0;
+const W: usize = 160;
+const H: usize = 90;
+
+#[derive(Clone, Debug, Default)]
+pub struct Analysis {
+    /// One score per sample, roughly 0 to 1. Empty for photos.
+    pub scores: Vec<f32>,
+}
+
+fn sharpness(frame: &[u8]) -> f32 {
+    let mut sum = 0.0f64;
+    let mut sq = 0.0f64;
+    for y in 1..H - 1 {
+        for x in 1..W - 1 {
+            let i = y * W + x;
+            let lap = 4.0 * f64::from(frame[i])
+                - f64::from(frame[i - 1])
+                - f64::from(frame[i + 1])
+                - f64::from(frame[i - W])
+                - f64::from(frame[i + W]);
+            sum += lap;
+            sq += lap * lap;
+        }
+    }
+    let n = ((W - 2) * (H - 2)) as f64;
+    (sq / n - (sum / n).powi(2)).max(0.0).sqrt() as f32
+}
+
+fn mean(values: impl ExactSizeIterator<Item = f32>) -> f32 {
+    let n = values.len().max(1);
+    values.sum::<f32>() / n as f32
+}
+
+fn normalise(values: &mut [f32]) {
+    let max = values.iter().copied().fold(0.0f32, f32::max);
+    if max > 0.0 {
+        values.iter_mut().for_each(|v| *v /= max);
+    }
+}
+
+/// Combines sharpness, movement, exposure and loudness into one score per frame.
+fn score(frames: &[&[u8]], loudness: &[f32]) -> Vec<f32> {
+    let mut sharp: Vec<f32> = frames.iter().map(|f| sharpness(f)).collect();
+    normalise(&mut sharp);
+    let mut loud: Vec<f32> = (0..frames.len())
+        .map(|i| loudness.get(i).copied().unwrap_or(0.0))
+        .collect();
+    normalise(&mut loud);
+
+    (0..frames.len())
+        .map(|i| {
+            let f = frames[i];
+            let motion = if i == 0 {
+                0.0
+            } else {
+                mean(
+                    f.iter()
+                        .zip(frames[i - 1])
+                        .map(|(a, b)| f32::from(a.abs_diff(*b))),
+                ) / 255.0
+            };
+            // Some movement is interesting; violent shake and whip pans are not.
+            let movement = if motion < 0.08 {
+                motion / 0.08
+            } else {
+                (1.0 - (motion - 0.08) / 0.15).max(0.0)
+            };
+            let bright = mean(f.iter().map(|&p| f32::from(p))) / 255.0;
+            let exposure = (1.0 - (bright - 0.5).abs() * 2.0).max(0.0);
+            0.35 * sharp[i] + 0.25 * movement + 0.25 * exposure + 0.15 * loud[i]
+        })
+        .collect()
+}
+
+fn loudness(tools: &Tools, media: &Media) -> Result<Vec<f32>> {
+    const SR: usize = 8000;
+    let mut args: Vec<OsString> = vec!["-i".into(), media.path.clone().into()];
+    for a in ["-vn", "-ac", "1", "-ar", "8000", "-f", "s16le", "pipe:1"] {
+        args.push(a.into());
+    }
+    let data = tools.pipe(args)?;
+    Ok(data
+        .chunks_exact(2 * SR / RATE as usize)
+        .map(|c| {
+            let sq = c
+                .chunks_exact(2)
+                .map(|s| f32::from(i16::from_le_bytes([s[0], s[1]])).powi(2));
+            mean(sq).sqrt()
+        })
+        .collect())
+}
+
+pub fn analyze(tools: &Tools, media: &Media) -> Result<Analysis> {
+    if media.kind == Kind::Photo {
+        return Ok(Analysis::default());
+    }
+    let mut args: Vec<OsString> = vec![
+        "-hwaccel".into(),
+        "auto".into(),
+        "-i".into(),
+        media.path.clone().into(),
+    ];
+    let filter = format!("fps={RATE},scale={W}:{H},format=gray");
+    for a in [
+        "-an", "-sn", "-dn", "-vf", &filter, "-f", "rawvideo", "pipe:1",
+    ] {
+        args.push(a.into());
+    }
+    let raw = tools.pipe(args)?;
+    let frames: Vec<&[u8]> = raw.chunks_exact(W * H).collect();
+    if frames.is_empty() {
+        bail!("could not decode {}", media.path.display());
+    }
+    let loud = if media.has_audio {
+        loudness(tools, media)?
+    } else {
+        Vec::new()
+    };
+    Ok(Analysis {
+        scores: score(&frames, &loud),
+    })
+}
+
+/// Start times and scores of up to `count` non-overlapping windows of `length` seconds,
+/// best first.
+pub fn best_windows(scores: &[f32], duration: f64, length: f64, count: usize) -> Vec<(f64, f32)> {
+    let win = ((length * RATE).round() as usize).max(1);
+    if scores.len() <= win {
+        return vec![(0.0, mean(scores.iter().copied()))];
+    }
+    // The first and last half second usually contain the hand reaching for the button.
+    let skip = if scores.len() > win + 4 { 2 } else { 0 };
+    let mut candidates: Vec<(usize, f32)> = (skip..=scores.len() - win - skip)
+        .map(|s| (s, mean(scores[s..s + win].iter().copied())))
+        .collect();
+    candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
+
+    let mut picked: Vec<(usize, f32)> = Vec::new();
+    for (start, value) in candidates {
+        if picked.len() == count {
+            break;
+        }
+        if picked.iter().all(|(p, _)| start.abs_diff(*p) >= win) {
+            picked.push((start, value));
+        }
+    }
+    let latest = (duration - length).max(0.0);
+    picked
+        .into_iter()
+        .map(|(s, v)| ((s as f64 / RATE).min(latest), v))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picks_the_high_scoring_part() {
+        let mut scores = vec![0.1; 40];
+        scores[20..28].fill(0.9);
+        let best = best_windows(&scores, 10.0, 2.0, 1);
+        assert_eq!(best[0].0, 5.0);
+    }
+
+    #[test]
+    fn windows_do_not_overlap() {
+        let scores = vec![0.5; 40];
+        let w = best_windows(&scores, 10.0, 2.0, 3);
+        assert_eq!(w.len(), 3);
+        for (i, a) in w.iter().enumerate() {
+            assert!(w.iter().skip(i + 1).all(|b| (a.0 - b.0).abs() >= 2.0));
+        }
+    }
+}
