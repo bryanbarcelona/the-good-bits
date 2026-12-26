@@ -67,7 +67,12 @@ whatever plays all act at once; none switches another off.
 **Preview parts are cached.** Each rendered piece is named after everything that
 goes into it, so changing the music (cuts stay where they are) or one shot
 re-renders only what changed. Exports are never cached. The window removes old
-previews, parts and work folders at start-up.
+previews and parts at start-up.
+
+**Nothing rebuildable outlives the app.** A render holds a lock in its work
+folder, so the next start removes a crashed render's folder at once without
+touching one still in use. Uninstalling removes the caches and work folders;
+settings and downloaded music go only when "delete app data" is ticked.
 
 **No hardware decoding when rendering.** Starting it costs more than it saves on
 the short stretches each shot reads.

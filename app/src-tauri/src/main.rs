@@ -550,25 +550,7 @@ fn tidy(app: &AppHandle) {
             }
         }
     }
-    // Work folders of a run that was closed or crashed while rendering. A day's
-    // grace leaves alone one that another window is still using.
-    for entry in std::fs::read_dir(std::env::temp_dir())
-        .into_iter()
-        .flatten()
-        .flatten()
-    {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let ours = name.strip_prefix("goodbits-").is_some_and(|rest| {
-            rest.split('-').count() == 2 && rest.chars().all(|c| c.is_ascii_digit() || c == '-')
-        });
-        if ours
-            && entry
-                .metadata()
-                .is_ok_and(|m| m.is_dir() && older_than(&m, 1))
-        {
-            let _ = std::fs::remove_dir_all(entry.path());
-        }
-    }
+    render::remove_abandoned_work_dirs(&std::env::temp_dir());
 }
 
 #[derive(Serialize)]

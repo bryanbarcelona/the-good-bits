@@ -72,7 +72,10 @@ pub struct Summary {
     pub bpm: Option<f64>,
 }
 
-struct WorkDir(PathBuf);
+/// Held locked by the process rendering in a work folder, for as long as it runs.
+const LOCK: &str = "lock";
+
+struct WorkDir(PathBuf, Option<std::fs::File>);
 
 impl WorkDir {
     fn new() -> Result<Self> {
@@ -81,14 +84,48 @@ impl WorkDir {
             .as_nanos();
         let dir = std::env::temp_dir().join(format!("goodbits-{}-{nanos}", std::process::id()));
         std::fs::create_dir_all(&dir)?;
-        Ok(WorkDir(dir))
+        let lock = std::fs::File::create(dir.join(LOCK))?;
+        // Without a lock (some network drives) the folder is only removed by age.
+        let lock = lock.try_lock().is_ok().then_some(lock);
+        Ok(WorkDir(dir, lock))
     }
 }
 
 impl Drop for WorkDir {
     fn drop(&mut self) {
-        // Best effort: a leftover folder in the temp directory is harmless.
+        // Closed first, so the folder is empty of open files.
+        self.1.take();
+        // Best effort: what stays behind is removed at a later start.
         let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Removes work folders in `root` that a closed or crashed render left behind.
+///
+/// A folder whose lock is free has no owner any more. One without a lock file
+/// comes from an older version and is removed once it is a day old.
+pub fn remove_abandoned_work_dirs(root: &Path) {
+    for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let ours = name.strip_prefix("goodbits-").is_some_and(|rest| {
+            rest.split('-').count() == 2 && rest.chars().all(|c| c.is_ascii_digit() || c == '-')
+        });
+        let Ok(meta) = entry.metadata() else { continue };
+        if !ours || !meta.is_dir() {
+            continue;
+        }
+        let abandoned = match std::fs::File::open(entry.path().join(LOCK)) {
+            // Dropping the handle releases the lock just taken.
+            Ok(lock) => lock.try_lock().is_ok(),
+            Err(_) => meta
+                .modified()
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age.as_secs() > 86_400),
+        };
+        if abandoned {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
     }
 }
 
@@ -911,4 +948,26 @@ pub fn render_timeline(
         shots,
         bpm: settings.music.is_some().then_some(60.0 / timeline.period),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn removes_only_abandoned_work_folders() {
+        let root = WorkDir::new().unwrap();
+        let running = root.0.join("goodbits-1-1");
+        let crashed = root.0.join("goodbits-2-2");
+        let other = root.0.join("goodbits-montage");
+        for dir in [&running, &crashed, &other] {
+            std::fs::create_dir(dir).unwrap();
+            std::fs::File::create(dir.join(LOCK)).unwrap();
+        }
+        let owner = std::fs::File::open(running.join(LOCK)).unwrap();
+        owner.try_lock().unwrap();
+        remove_abandoned_work_dirs(&root.0);
+        assert!(running.exists() && other.exists());
+        assert!(!crashed.exists());
+    }
 }
