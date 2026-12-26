@@ -1,3 +1,9 @@
+## v0.3.2 (2026-12-26)
+
+### Fix
+
+- leave nothing rebuildable behind after uninstalling or a crashed render
+
 ## v0.3.1 (2026-12-26)
 
 ### Fix
