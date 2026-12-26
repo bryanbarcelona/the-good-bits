@@ -110,11 +110,15 @@ fn loudness(tools: &Tools, media: &Media) -> Result<Vec<f32>> {
     }
     let data = tools.pipe(args)?;
     Ok(data
-        .chunks_exact(2 * SR / RATE as usize)
+        .as_chunks::<{ 2 * SR / RATE as usize }>()
+        .0
+        .iter()
         .map(|c| {
             let sq = c
-                .chunks_exact(2)
-                .map(|s| f32::from(i16::from_le_bytes([s[0], s[1]])).powi(2));
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|s| f32::from(i16::from_le_bytes(*s)).powi(2));
             mean(sq).sqrt()
         })
         .collect())
@@ -137,7 +141,12 @@ pub fn analyze(tools: &Tools, media: &Media) -> Result<Analysis> {
         args.push(a.into());
     }
     let raw = tools.pipe(args)?;
-    let frames: Vec<&[u8]> = raw.chunks_exact(W * H).collect();
+    let frames: Vec<&[u8]> = raw
+        .as_chunks::<{ W * H }>()
+        .0
+        .iter()
+        .map(<[u8; W * H]>::as_slice)
+        .collect();
     if frames.is_empty() {
         bail!("could not decode {}", media.path.display());
     }

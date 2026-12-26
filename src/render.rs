@@ -909,6 +909,6 @@ pub fn render_timeline(
     Ok(Summary {
         seconds,
         shots,
-        bpm: settings.music.is_some().then(|| 60.0 / timeline.period),
+        bpm: settings.music.is_some().then_some(60.0 / timeline.period),
     })
 }
