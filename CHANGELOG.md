@@ -1,3 +1,9 @@
+## v0.3.1 (2026-12-26)
+
+### Fix
+
+- satisfy the lints of the newest Rust
+
 ## v0.3.0 (2026-12-26)
 
 ### Feat
