@@ -9,6 +9,7 @@ use std::process::{Command, Stdio};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Encoder {
     Nvenc,
+    VideoToolbox,
     X264,
 }
 
@@ -54,6 +55,14 @@ fn candidate_dirs(explicit: Option<&Path>) -> Vec<PathBuf> {
         .ok()
         .and_then(|p| p.parent().map(Path::to_path_buf))
     {
+        // A Mac app keeps what it bundles beside the folder of its program.
+        if cfg!(target_os = "macos") {
+            dirs.push(own.join("../Resources/ffmpeg"));
+        }
+        // An AppImage keeps it in the library folder beside its program's.
+        if cfg!(target_os = "linux") {
+            dirs.push(own.join("../lib/The Good Bits/ffmpeg"));
+        }
         dirs.push(own.join("ffmpeg"));
         dirs.push(own);
     }
@@ -76,6 +85,8 @@ impl Tools {
                 };
                 if tools.nvenc_works() {
                     tools.encoder = Encoder::Nvenc;
+                } else if cfg!(target_os = "macos") && tools.videotoolbox_works() {
+                    tools.encoder = Encoder::VideoToolbox;
                 }
                 return Ok(tools);
             }
@@ -94,9 +105,25 @@ impl Tools {
             .is_ok_and(|o| o.status.success())
     }
 
+    /// Tries the arguments a render will use: not every Mac accepts them.
+    fn videotoolbox_works(&self) -> bool {
+        let trial = Tools {
+            encoder: Encoder::VideoToolbox,
+            ..self.clone()
+        };
+        command(&self.ffmpeg)
+            .args(["-v", "error", "-f", "lavfi", "-i", "color=s=256x256:d=0.1"])
+            .args(trial.video_codec(19))
+            .args(["-f", "null", "-"])
+            .output()
+            .is_ok_and(|o| o.status.success())
+    }
+
     /// Arguments for a high-quality H.264 encode. `quality` is CRF-like: lower is better.
     pub fn video_codec(&self, quality: u32) -> Vec<OsString> {
         let q = quality.to_string();
+        // VideoToolbox counts the other way: 1 to 100, higher is better.
+        let vt = 100u32.saturating_sub(quality * 2).max(1).to_string();
         let args: Vec<&str> = match self.encoder {
             Encoder::Nvenc => vec![
                 "-c:v",
@@ -110,6 +137,7 @@ impl Tools {
                 "-b:v",
                 "0",
             ],
+            Encoder::VideoToolbox => vec!["-c:v", "h264_videotoolbox", "-q:v", &vt],
             Encoder::X264 => vec!["-c:v", "libx264", "-preset", "veryfast", "-crf", &q],
         };
         args.into_iter().map(OsString::from).collect()

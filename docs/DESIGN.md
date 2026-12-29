@@ -26,10 +26,26 @@ on the music. Frames are derived from the running time, and the joined frame
 count is checked against the plan.
 
 **FFmpeg runs as a separate program and ships beside the app.** Linking it would
-need its development libraries and put the app under FFmpeg's licence. The
-installer pins one build; users can point the program at another.
+need its development libraries and put the app under FFmpeg's licence. Each
+package pins one build; users can point the program at another. The Mac and Linux
+builds are checked for the parts the app needs and against "nonfree" code, and CI runs the
+tests with them.
 
 **Installer: NSIS, per user.** No administrator rights. No portable archive.
+
+**Mac: a disk image for Apple Silicon only, ad-hoc signed.** The app is free, so
+there is no paid Apple developer account and no notarisation: macOS warns on
+first start and the person allows it once. Intel Macs are not built.
+
+**Linux: an AppImage for x86_64.** One file that needs no installing. It is built
+on the oldest runner for the sake of older distributions, and carries the media
+framework the preview plays through.
+
+**One window, two title bars.** Windows and Linux get the app's own window buttons; macOS
+keeps its own, drawn over the app's title bar (`tauri.macos.conf.json`).
+
+**Hardware encoders are tried, not assumed.** NVENC, then VideoToolbox on a Mac,
+then x264. VideoToolbox is probed with the arguments a render uses.
 
 **Shots are rendered separately**, then split into bodies and transitions and
 joined without re-encoding, so memory stays flat for long montages.
@@ -72,7 +88,9 @@ previews and parts at start-up.
 **Nothing rebuildable outlives the app.** A render holds a lock in its work
 folder, so the next start removes a crashed render's folder at once without
 touching one still in use. Uninstalling removes the caches and work folders;
-settings and downloaded music go only when "delete app data" is ticked.
+settings and downloaded music go only when "delete app data" is ticked. Mac and
+Linux run no uninstaller, so there the caches stay until cleared in the About
+window; the README lists the folders.
 
 **No hardware decoding when rendering.** Starting it costs more than it saves on
 the short stretches each shot reads.
@@ -85,4 +103,5 @@ city.
 ## Versioning
 
 The git tag is the version. Release with `uvx --from commitizen cz bump`, then
-push the tag; CI attaches the installer to the release.
+push the tag; CI attaches the Windows installer, the Mac disk image and the
+Linux AppImage to the release.

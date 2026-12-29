@@ -135,6 +135,8 @@ fn font_file(serif: bool) -> Option<PathBuf> {
             "C:/Windows/Fonts/georgiab.ttf",
             "/System/Library/Fonts/Supplemental/Georgia Bold.ttf",
             "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
+            "/usr/share/fonts/dejavu-serif-fonts/DejaVuSerif-Bold.ttf",
+            "/usr/share/fonts/TTF/DejaVuSerif-Bold.ttf",
         ]
     } else {
         &[
@@ -142,6 +144,8 @@ fn font_file(serif: bool) -> Option<PathBuf> {
             "C:/Windows/Fonts/arialbd.ttf",
             "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
             "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
         ]
     };
     names.iter().map(PathBuf::from).find(|p| p.is_file())

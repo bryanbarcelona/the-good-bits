@@ -29,3 +29,36 @@ jobs:
         run: |
           gh release create $env:GITHUB_REF_NAME --generate-notes
           gh release upload $env:GITHUB_REF_NAME (Get-ChildItem target/release/bundle/nsis/*.exe).FullName
+
+  macos-dmg:
+    # Adds to the release the Windows job creates, so a Mac failure cannot hold it back.
+    needs: windows-installer
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - run: bash scripts/fetch-ffmpeg-macos.sh
+      - run: bash scripts/package-macos.sh
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" target/release/bundle/dmg/*.dmg
+
+  linux-appimage:
+    needs: windows-installer
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev patchelf file xdg-utils xvfb fonts-dejavu-core gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
+      # Test with the very FFmpeg that goes into the app.
+      - run: bash scripts/fetch-ffmpeg-linux.sh
+      - run: bash scripts/package-linux.sh
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" target/release/bundle/appimage/*.AppImage

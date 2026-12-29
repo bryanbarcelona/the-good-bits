@@ -803,7 +803,18 @@ function segmented(id, apply) {
   });
 }
 
+const isMac = navigator.userAgent.includes("Mac");
+
+/** Mac keyboards and window controls differ; the rest of the window does not. */
+function adaptToMac() {
+  document.documentElement.classList.add("mac");
+  $("undo").title = "Undo (⌘Z)";
+  $("redo").title = "Redo (⇧⌘Z)";
+  $("reveal").textContent = "Show in Finder";
+}
+
 async function start() {
+  if (isMac) adaptToMac();
   const windowHandle = tauri.window.getCurrentWindow();
   $("win-min").onclick = () => windowHandle.minimize();
   $("win-max").onclick = () => windowHandle.toggleMaximize();
@@ -929,9 +940,14 @@ async function start() {
   window.addEventListener("keydown", (e) => {
     if (state.busy || !state.timeline || e.target.matches("input, select")) return;
     const key = e.key.toLowerCase();
-    if (e.ctrlKey && key === "z") step(state.undo, state.redo);
-    else if (e.ctrlKey && key === "y") step(state.redo, state.undo);
-    else if (key === "delete" && state.selected >= 0) change((shots) => shots.splice(state.selected, 1));
+    const command = isMac ? e.metaKey : e.ctrlKey;
+    const redo = command && (key === "y" || (isMac && e.shiftKey && key === "z"));
+    // Otherwise the Mac's own Edit menu acts on the same keys.
+    if (command && (redo || key === "z")) e.preventDefault();
+    if (redo) step(state.redo, state.undo);
+    else if (command && key === "z") step(state.undo, state.redo);
+    // The key marked "delete" on a Mac reports Backspace.
+    else if ((key === "delete" || (isMac && key === "backspace")) && state.selected >= 0) change((shots) => shots.splice(state.selected, 1));
     else if (key === "arrowleft" && state.selected > 0) select(state.selected - 1);
     else if (key === "arrowright" && state.selected + 1 < state.timeline.shots.length) select(state.selected + 1);
   });
@@ -951,7 +967,8 @@ async function start() {
   const info = await invoke("app_info");
   state.transitions = info.transitions;
   state.version = info.version;
-  $("version").textContent = info.version + (info.encoder === "Nvenc" ? " · NVIDIA encoder" : "");
+  const encoder = { Nvenc: " · NVIDIA encoder", VideoToolbox: " · Apple encoder" }[info.encoder] ?? "";
+  $("version").textContent = info.version + encoder;
   $("themes").replaceChildren(
     ...info.themes.map((theme) => {
       const button = el("button", {
