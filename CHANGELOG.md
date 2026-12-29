@@ -1,3 +1,9 @@
+## v0.4.0 (2026-12-29)
+
+### Feat
+
+- build for Apple Silicon Macs and Linux
+
 ## v0.3.2 (2026-12-26)
 
 ### Fix
